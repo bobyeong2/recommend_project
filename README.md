@@ -54,7 +54,7 @@ Neural Collaborative Filtering 기반 영화 추천 서비스
 ### 2. 프로젝트 클론
 ```bash
 git clone https://github.com/yourusername/bob-movie-api.git
-cd bob-movie-api
+cd recommend_project
 ```
 
 ### 3. 환경 설정
