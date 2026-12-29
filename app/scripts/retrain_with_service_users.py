@@ -187,10 +187,12 @@ async def load_training_sample(session, item_mapping, user_mapping, sample_size=
 async def train_epoch(model, dataloader, criterion, optimizer, device):
     model.train()
     total_loss = 0
+    rating_sum = 0.0
  
     for user_ids, item_ids, ratings in tqdm(dataloader, desc="Training"):
         user_ids = user_ids.to(device)
         item_ids = item_ids.to(device)
+        rating_sum += ratings.double().sum().item()
         ratings = ratings.to(device)
  
         optimizer.zero_grad()
@@ -201,7 +203,7 @@ async def train_epoch(model, dataloader, criterion, optimizer, device):
  
         total_loss += loss.item()
  
-    return total_loss / len(dataloader)
+    return total_loss / len(dataloader), rating_sum / len(dataloader.dataset)
  
  
 async def evaluate(model, dataloader, device):
@@ -316,7 +318,7 @@ async def main():
     for epoch in range(1, FINETUNE_EPOCHS + 1):
         print(f"\n--- Epoch {epoch}/{FINETUNE_EPOCHS} ---")
  
-        train_loss = await train_epoch(model, train_loader, criterion, optimizer, device)
+        train_loss, rating_mean = await train_epoch(model, train_loader, criterion, optimizer, device)
         rmse, mae = await evaluate(model, test_loader, device)
  
         print(f"  Train Loss: {train_loss:.4f}")
@@ -343,6 +345,7 @@ async def main():
         "model_state_dict": best_state,
         "optimizer_state_dict": optimizer.state_dict(),
         "rmse": best_rmse,
+        "rating_mean": rating_mean,
         "mae": mae,
         "config": config,
         "n_users": new_n_users,

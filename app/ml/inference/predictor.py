@@ -31,7 +31,7 @@ class MovieRecommender:
             
         # 추가
         self._skip_model = os.getenv("SKIP_MODEL_LOAD") == "true"
-        self.global_mean = 5.0
+        self.global_mean = 7.0
 
         if self._skip_model:
             self._initialized = True
@@ -69,12 +69,13 @@ class MovieRecommender:
         self.model.load_state_dict(checkpoint["model_state_dict"])
         self.model.eval()
         
-        self.global_mean = checkpoint.get('rmse', 5.5)
+        self.global_mean = checkpoint.get("rating_mean", self.global_mean)
         self._initialized = True
         
         logger.info(f"✓ 모델 로드 완료")
         logger.info(f"  - Device: {self.device}")
-        logger.info(f"  - RMSE: {checkpoint['rmse']:.4f}")
+        if "rmse" in checkpoint:
+            logger.info(f"  - RMSE: {checkpoint['rmse']:.4f}")
         logger.info(f"  - Users: {self.n_users:,}, Items: {self.n_items:,}")
 
         if self.service_user_mapping:
@@ -85,10 +86,21 @@ class MovieRecommender:
     def _resolve_user_idx(self, user_id: int) -> int:
         if user_id in self.service_user_mapping:
             return self.service_user_mapping[user_id]
-        if user_id in self.user_mapping:
-            return self.user_mapping[user_id]
         return None
-    
+
+    def has_user_embedding(self, user_id: int) -> bool:
+        """
+        이 user_id에 대해 실제 NCF 임베딩(재학습으로 생성됨)이 존재하는지 여부.
+
+        SKIP_MODEL_LOAD=true (테스트 전용 모드)일 때는 애초에 실제 모델을 로드하지
+        않으므로 "임베딩 보유 여부"가 의미가 없음 - 이 경우 평점 개수만으로 전략을
+        선택하던 기존 테스트 동작을 유지하기 위해 True로 간주함.
+        """
+        if self._skip_model:
+            return True
+        return self._resolve_user_idx(user_id) is not None
+
+
     def predict(self, user_id: int, movie_ids: List[int]) -> Dict[int, float]:
         # 테스트 환경 or 모델 미존재 → 즉시 fallback
         if self._skip_model or not hasattr(self, "model"):

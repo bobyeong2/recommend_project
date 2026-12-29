@@ -100,8 +100,10 @@ async def main():
         # Train
         model.train()
         total_loss = 0
+        rating_sum = 0.0
         
         for user_ids, item_ids, ratings in tqdm(train_loader, desc="학습", ncols=100):
+            rating_sum += ratings.double().sum().item()
             user_ids = user_ids.to(device, non_blocking=True)
             item_ids = item_ids.to(device, non_blocking=True)
             ratings = ratings.to(device, non_blocking=True)
@@ -161,6 +163,7 @@ async def main():
                 'model_state_dict': model.state_dict(),
                 'optimizer_state_dict': optimizer.state_dict(),
                 'rmse': rmse,
+                'rating_mean': rating_sum / len(train_dataset),
                 'mae': mae,
                 'config': BEST_CONFIG,
                 'n_users': n_users,

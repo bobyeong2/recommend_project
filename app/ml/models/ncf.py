@@ -100,7 +100,7 @@ class NCF(nn.Module):
         # Sigmoid으로 0 ~ 1, 그다음 1 ~ 10으로 스케일링
         prediction = torch.sigmoid(prediction) * 9 + 1
         
-        return prediction.squeeze()
+        return prediction.squeeze(-1)
     
     
 class SimpleMF(nn.Module):
