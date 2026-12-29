@@ -5,23 +5,28 @@ pipeline {
         DEPLOY_SERVER = 'deploy@deploy-server'
         DEPLOY_DIR = '/home/deploy/bob_project'
         SSH_KEY = credentials('deploy-server-key')
+        // Jenkins Credentials에 'test-database-url', 'test-secret-key'를 등록해야 합니다.
+        // (레포지토리 .github/workflows/ci.yml의 테스트 환경 설정과 동일한 용도)
+        DATABASE_URL = credentials('test-database-url')
+        SECRET_KEY = credentials('test-secret-key')
+        SKIP_MODEL_LOAD = 'true'
     }
-    
+
     stages {
         stage('Checkout') {
             steps {
                 checkout scm
             }
         }
-        
+
         stage('Test') {
             steps {
                 echo 'Running tests...'
-                sh 'echo "pytest would run here"'
-                // sh 'pytest tests/ -v'
+                sh 'pip install uv && uv sync --frozen'
+                sh 'uv run pytest tests/ -v --tb=short'
             }
         }
-        
+
         stage('Determine Current Color') {
             steps {
                 script {
