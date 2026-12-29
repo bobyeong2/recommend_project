@@ -33,5 +33,6 @@ class Movie(Base):
     popularity = Column(Float, default=0)  # 평점 개수 등으로 계산
     
     # 타임스탬프
-    created_at = Column(Date, server_default=func.now())  # 생성일 (자동)
-    updated_at = Column(Date, server_default=func.now(), onupdate=func.now())  # 수정일 (자동)
+    # DATE 컬럼은 func.now()(DATETIME)가 아닌 func.current_date()를 써야 MySQL strict mode에서 안전함
+    created_at = Column(Date, server_default=func.current_date())  # 생성일 (자동)
+    updated_at = Column(Date, server_default=func.current_date(), onupdate=func.current_date())  # 수정일 (자동)

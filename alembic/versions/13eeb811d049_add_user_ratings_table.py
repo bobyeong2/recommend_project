@@ -1,7 +1,7 @@
 """add user_ratings table
 
 Revision ID: 13eeb811d049
-Revises: 
+Revises: 6ec4388c092f
 Create Date: 2026-01-23 15:01:22.030209
 
 """
@@ -13,7 +13,7 @@ from sqlalchemy.dialects import mysql
 
 # revision identifiers, used by Alembic.
 revision: str = '13eeb811d049'
-down_revision: Union[str, None] = None
+down_revision: Union[str, None] = '6ec4388c092f'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

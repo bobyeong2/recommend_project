@@ -30,6 +30,9 @@ class User(Base):
     role = Column(String(20), default='user')  # 'user', 'admin'
     
     # 타임스탬프
-    created_at = Column(Date, server_default=func.now())
-    updated_at = Column(Date, server_default=func.now(), onupdate=func.now())
+    # 주의: DATE 컬럼의 server_default에는 func.now()(DATETIME 반환)가 아닌
+    # func.current_date()를 써야 함. MySQL 8.0 기본 sql_mode(STRICT_TRANS_TABLES)에서는
+    # now()를 DATE 컬럼 기본값으로 쓰면 "Invalid default value" 오류로 테이블 생성 자체가 실패함.
+    created_at = Column(Date, server_default=func.current_date())
+    updated_at = Column(Date, server_default=func.current_date(), onupdate=func.current_date())
     last_login_at = Column(Date)

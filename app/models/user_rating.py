@@ -21,8 +21,9 @@ class UserRating(Base):
     rating = Column(Float, nullable=False)
     
     # 타임스탬프
-    created_at = Column(Date, server_default=func.now())
-    updated_at = Column(Date, server_default=func.now(), onupdate=func.now())
+    # DATE 컬럼은 func.now()(DATETIME)가 아닌 func.current_date()를 써야 MySQL strict mode에서 안전함
+    created_at = Column(Date, server_default=func.current_date())
+    updated_at = Column(Date, server_default=func.current_date(), onupdate=func.current_date())
     
     # 관계
     user = relationship("User", backref="ratings")
