@@ -120,14 +120,19 @@ async def readiness_check():
             await conn.execute(text("SELECT 1"))
         checks["database"] = "ok"
     except Exception as e:
-        checks["database"] = f"error: {e}"
+        # 원본 예외 메시지(접속 정보, 쿼리 등)는 로그에만 남기고, 외부에는
+        # 일반화된 상태만 노출함 - /ready는 인증 없이 호출 가능하므로, DB/Redis
+        # 내부 구성 정보가 그대로 노출되는 걸 막기 위함
+        logger.exception("readiness check: database 연결 실패")
+        checks["database"] = "error"
 
     if redis_client.redis is not None:
         try:
             await redis_client.redis.ping()
             checks["redis"] = "ok"
         except Exception as e:
-            checks["redis"] = f"error: {e}"
+            logger.exception("readiness check: redis 연결 실패")
+            checks["redis"] = "error"
     else:
         # Redis는 캐시 전용으로 설계되어 있어 미연결 상태도 "저하된 상태"로 취급,
         # 서비스 자체를 unready로 만들지는 않음 (app/core/redis_client.py 참고)
