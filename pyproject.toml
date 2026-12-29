@@ -1,6 +1,6 @@
 [project]
 name = "bob-movie-recommendation"
-version = "2.2.0"
+version = "2.5.0"
 description = "Neural Collaborative Filtering 기반 영화 추천 API"
 requires-python = "==3.11.*"
 dependencies = [

@@ -48,46 +48,50 @@ Neural Collaborative Filtering 기반 영화 추천 서비스
 ## 🚀 빠른 시작
 
 ### 1. 사전 준비
-- Python 3.11+
 - Docker & Docker Compose
+- (선택) 코드를 컨테이너 밖에서 직접 실행/디버깅하려면 Python 3.11+와 [uv](https://docs.astral.sh/uv/getting-started/installation/)
 
 ### 2. 프로젝트 클론
 ```bash
-git clone https://github.com/yourusername/bob-movie-api.git
+git clone https://github.com/bobyeong2/recommend_project.git
 cd recommend_project
 ```
 
-### 3. 환경 설정
+### 3. 환경 변수 설정
 ```bash
-# uv가 pyproject.toml / uv.lock 기준으로 가상환경(.venv)을 만들고 패키지를 설치합니다.
-# https://docs.astral.sh/uv/getting-started/installation/
-uv sync --frozen
+cp .env.example .env
 ```
-
-### 4. 환경 변수 설정
-`.env` 파일 생성:
+`.env`를 열어 아래 값을 실제 값으로 채웁니다 (전부 필수 - 비어있으면 `docker compose up` 시점에 바로 에러 납니다):
 ```env
-DATABASE_URL=mysql+aiomysql://bob_user:bobpass@localhost:13306/bob_movie_db
-REDIS_URL=redis://localhost:6379/0
-SECRET_KEY=your-secret-key-change-in-production
-ALGORITHM=HS256
-ACCESS_TOKEN_EXPIRE_MINUTES=30
-REFRESH_TOKEN_EXPIRE_DAYS=7
+SECRET_KEY=              # 최소 32자 이상의 무작위 문자열
+MYSQL_ROOT_PASSWORD=
+MYSQL_DATABASE=bob_movie_db
+MYSQL_USER=bob_user
+MYSQL_PASSWORD=
+REDIS_PASSWORD=
+GRAFANA_ADMIN_PASSWORD=
 ```
 
-### 5. Docker 실행
-```bash
-# MySQL + Redis 컨테이너 시작
-docker-compose up -d
+### 4. 추천 모델 파일 (선택)
+용량 문제로 학습된 모델 파일(`models/best_ncf_model.pth`)은 git 저장소에 포함되어 있지 않습니다.
+- 모델 파일을 가지고 있다면 `models/best_ncf_model.pth` 경로에 두세요.
+- 없다면 `.env`에 `SKIP_MODEL_LOAD=true`를 추가하세요. 추천(`/api/v1/recommendations`)을 제외한 나머지 API는 정상 동작합니다.
 
-# DB 마이그레이션
-alembic upgrade head
+### 5. Docker로 실행
+```bash
+docker compose up -d --build
+```
+`app`(FastAPI, 코드 변경 시 자동 reload), `mysql`, `redis`, `prometheus`, `grafana`가 함께 기동됩니다.
+
+최초 실행이거나 스키마가 바뀌었다면 마이그레이션을 적용하세요:
+```bash
+docker compose exec app alembic upgrade head
 ```
 
-### 6. 서버 실행
+### 6. 정상 기동 확인
 ```bash
-# 개발 모드
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+curl http://localhost:8000/health   # 프로세스 생존 여부
+curl http://localhost:8000/ready    # DB/Redis 연결 + 모델 로드까지 확인
 ```
 
 ### 7. API 문서 확인
@@ -186,16 +190,16 @@ pytest --cov=app tests/
 ## 🔧 개발 명령어
 ```bash
 # 컨테이너 관리
-docker-compose up -d         # 시작
-docker-compose down          # 종료
-docker-compose logs -f app   # 로그 확인
+docker compose up -d         # 시작
+docker compose down          # 종료
+docker compose logs -f app   # 로그 확인
 
-# 마이그레이션
-alembic revision --autogenerate -m "description"
-alembic upgrade head
+# 마이그레이션 (컨테이너 안에서 실행 - app 컨테이너의 DATABASE_URL을 그대로 씀)
+docker compose exec app alembic revision --autogenerate -m "description"
+docker compose exec app alembic upgrade head
 
 # 테스트
-pytest tests/ -v
+docker compose exec app pytest tests/ -v
 ```
 
 ---
@@ -204,7 +208,7 @@ pytest tests/ -v
 
 최신 업데이트 내역은 [UPDATE.md](./UPDATE.md)를 참고하세요.
 
-**Current Version**: v2.2.0
+**Current Version**: v2.5.0
 
 ## 📊 데이터셋
 
