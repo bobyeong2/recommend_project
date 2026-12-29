@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func #260322추가
+from sqlalchemy import select #260322추가
 from typing import List, Dict #260322추가
 
 from app.core.database import get_db
@@ -20,7 +20,7 @@ from app.schemas.recommendation import (
     RecommendationItem
 )
 
-from app.api.dependencies import get_current_user # 260320추가
+from app.core.rate_limit import rate_limit_by_user
 from app.core.redis_client import redis_client # 260320추가
 import logging # 260320추가
 import time
@@ -110,19 +110,17 @@ async def get_candidate_movies_with_genres(
     ]
 
 
-async def calculate_collaborative_scores(
+async def get_movie_average_scores(
     db: AsyncSession,
-    user_id: int,
     candidate_movie_ids: List[int],
-    top_similarity_users: int = 50
 ) -> Dict[int, float]:
     """
-    협업 필터링 점수 계산 (하이브리드용)
-    
-    간단한 User-based CF:
-    1. 시용자와 비슷한 평점 패턴을 가진 사용자를 찾은 뒤
-    2. 그들이 높게 평가한 영화를 점수화함
-    
+    후보 영화들의 movie_stats 평균 평점 조회 (하이브리드 랭킹의 비개인화 성분)
+
+    이름/문서 주의: 이 함수는 "협업 필터링"이 아니라 영화별 전체 평균 평점(비개인화
+    집계 신호)을 반환함. 사용자별로 다른 값이 나오지 않으므로 실제 유저-기반 CF가
+    필요하면 별도로 구현해야 함.
+
     기존: training_ratings 79M row 에서 candiate 2만개 groupby (약7 - 9분)
     개선: movie_stats에서 candidate IN 조회 (밀리초)
     """
@@ -132,97 +130,90 @@ async def calculate_collaborative_scores(
         select(MovieStats.movie_id, MovieStats.avg_rating)
         .where(MovieStats.movie_id.in_(candidate_movie_ids))
     )
-    
+
     return {
         row.movie_id: float(row.avg_rating)
         for row in result.fetchall()
     }
-    
-@router.get("",response_model=RecommendationResponse)
-async def get_my_recommendations(
-    top_k: int = Query(10, ge=1, le=100, description="추천 영화 개수"),
-    apply_mmr: bool = Query(True, description="MMR 다양성 보장 적용 여부"),
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
-):
-    
+
+
+async def _generate_recommendations(
+    db: AsyncSession,
+    user_id: int,
+    top_k: int,
+    apply_mmr: bool,
+) -> dict:
     """
-    로그인한 사용자 맞춤 추천 (Redis 캐싱)
-    
-    - top_k : 추천할 영화 개수 (기본 10개)
-    - apply_mmr : MMR 다양성 보정 적용 여부 (default True)
+    사용자에게 맞는 추천 전략을 선택해 실제 추천 결과를 생성함.
+
+    GET /recommendations (본인) 와 GET /recommendations/{user_id} (관리자/본인)
+    양쪽 엔드포인트가 동일한 전략 선택/랭킹/캐싱 로직을 공유하도록 추출한 함수.
     """
-    
-    user_id = current_user.id
-    
-    # 캐싱 확인
-    cached_data = await redis_client.get_recommendation_cache(user_id)
-    if cached_data:
-        logger.info(f"캐시에서 추천 결과 반환: user_id={user_id}")
-        return RecommendationResponse(**cached_data)
-    
-    logger.info(f" 새로운 추천 생성 중 : user_id={user_id}")
-    start_time = time.perf_counter()
-    
+    rec = get_recommender()
+
     # 사용자 평점 개수 확인
     result = await db.execute(
         select(UserRating).where(UserRating.user_id == user_id)
     )
     user_ratings = result.scalars().all()
     rating_count = len(user_ratings)
-    
+
     # 모든 영화 ID를 가져오기
     result = await db.execute(select(Movie.id))
     all_movie_ids = [row[0] for row in result.fetchall()]
-    
+
     if not all_movie_ids:
-        return HTTPException(status_code=404, detail="영화 데이터가 없습니다.")
-    
-    # 전략 선택
-    rec = get_recommender()
+        raise HTTPException(status_code=404, detail="영화 데이터가 없습니다.")
+
+    # 전략 선택: 평점 개수뿐 아니라 실제 NCF 임베딩 보유 여부도 함께 고려함.
+    # (그렇지 않으면 평점 5개를 채우는 순간, 아직 재학습 전이라 임베딩이 없는
+    # 사용자가 "하이브리드"로 분류되어 사실상 비개인화 평균 평점 순위로
+    # 전락하면서 콘텐츠 기반 개인화를 오히려 잃어버리게 됨)
     strategy = ""
     reason_template = ""
-    if rating_count == 0 :
+    if rating_count == 0:
         # 신규 사용자용
         logger.info(f"인기 영화 추천: user_id={user_id}")
         strategy = "popular"
         reason_template = "많은 사양자가 높게 평가한 인기영화"
-        
+
         movie_stats = await get_movie_stats(db)
         recommendations = rec.recommend_popular(movie_stats, top_k * 2) # MMR을 위해 top_k의 2배를 지정
-        
-    elif rating_count <= 4:
-        # 초기 사용자: CBF 기반
-        logger.info(f"CBF 기반 추천: user_id = {user_id}, rating_count={rating_count}")
+
+    elif rating_count <= 4 or not rec.has_user_embedding(user_id):
+        # 초기 사용자 또는 (평점은 쌓였지만) 아직 NCF 임베딩이 없는 사용자: CBF 기반
+        logger.info(
+            f"CBF 기반 추천: user_id={user_id}, rating_count={rating_count}, "
+            f"has_embedding={rec.has_user_embedding(user_id)}"
+        )
         strategy = "content_based"
         reason_template = "종하사는 영화와 유사한 장르"
-        
+
         user_rated_movies = await get_user_rated_movies_with_genres(db, user_id)
         rated_movie_ids = [r["movie_id"] for r in user_rated_movies]
         candiate_movies = await get_candidate_movies_with_genres(db, rated_movie_ids)
         recommendations = rec.recommend_content_based(user_rated_movies, candiate_movies, top_k * 2)
-    
-    else :
-        # 그외 사용자 (충분한 평점을 갖고 있는 경우)
-        logger.info(f"하이브리드 추천: user_id = {user_id}, rating_count = {rating_count}")
+
+    else:
+        # 평점도 충분하고 NCF 임베딩도 있는 사용자
+        logger.info(f"하이브리드 추천: user_id={user_id}, rating_count={rating_count}")
         strategy = "hybrid"
         reason_template = "당신의 평점 패턴 기반 개인화 추천"
-        rated_movie_ids = [r.movie_id for r in user_ratings]
+        rated_movie_ids = {r.movie_id for r in user_ratings}
         candidate_movie_ids = [mid for mid in all_movie_ids if mid not in rated_movie_ids]
-        
-        #cf 점수 계산
-        cf_scores = await calculate_collaborative_scores(db, user_id, candidate_movie_ids)
+
+        # 영화별 평균 평점(비개인화 성분)
+        avg_scores = await get_movie_average_scores(db, candidate_movie_ids)
 
         # 하이브리드 추천
         recommendations = rec.recommend_hybrid(
             user_id,
             candidate_movie_ids,
-            cf_scores,
+            avg_scores,
             top_k * 2,
             ncf_weight=0.7
-            
         )
-        
+
     if apply_mmr and len(recommendations) > top_k:
         # 장르 정보를 추가
         movie_ids_for_genres = [r["movie_id"] for r in recommendations]
@@ -231,25 +222,23 @@ async def get_my_recommendations(
             .where(Movie.id.in_(movie_ids_for_genres))
         )
         genres_map = {movie_id: genres for movie_id, genres in result.fetchall()}
-        
-        # recommendations에 장르 추가
-        
+
         for rec_item in recommendations:
-            rec_item["genres"] = genres_map.get(rec_item["movie_id"],"")
-            
+            rec_item["genres"] = genres_map.get(rec_item["movie_id"], "")
+
         # MMR 적용
         recommendations = rec.apply_mmr_diversity(recommendations, top_k, lambda_param=0.7)
-    else :
+    else:
         recommendations = recommendations[:top_k]
-        
+
     # 영화 정보 조회
     movie_ids = [r['movie_id'] for r in recommendations]
     result = await db.execute(
         select(Movie).where(Movie.id.in_(movie_ids))
     )
-    
+
     movies = {m.id: m for m in result.scalars().all()}
-    
+
     # 결과 조합
     response_items = []
     for rec_item in recommendations:
@@ -260,91 +249,114 @@ async def get_my_recommendations(
                 RecommendationItem(
                     movie_id=movie_id,
                     title=movie.title,
-                    predicted_rating=round(rec_item["predicted_rating"],2),
+                    predicted_rating=round(rec_item["predicted_rating"], 2),
                     reason=reason_template,
                     genres=movie.genres
                 )
             )
-    
-    # Res 데이터 생성
-    response_data = {
+
+    return {
         "user_id": user_id,
         "strategy": strategy,
         "recommendations": [item.model_dump() for item in response_items]
     }
-    
-    await redis_client.set_recommendation_cache(user_id, response_data, ttl=3600)
-    
+
+
+async def _get_or_generate_recommendations(
+    db: AsyncSession,
+    user_id: int,
+    top_k: int,
+    apply_mmr: bool,
+) -> RecommendationResponse:
+    """캐시 조회 → 없으면 생성 → 캐싱까지 포함한 공통 경로"""
+    # 계산 시작 "전" 시점의 캐시 세대를 캡처해둠. 계산 도중 평점이 바뀌어 세대가
+    # 올라가도, 이 응답은 "계산 시작 시점 기준"의 결과이므로 그 이전 세대로
+    # 저장해야 함 (최신 세대로 저장하면 오히려 최신인 척하는 stale 캐시가 됨).
+    version = await redis_client.get_recommendation_version(user_id)
+
+    cached_data = await redis_client.get_recommendation_cache(user_id, version, top_k, apply_mmr)
+    if cached_data:
+        logger.info(f"캐시에서 추천 결과 반환: user_id={user_id}")
+        return RecommendationResponse(**cached_data)
+
+    logger.info(f" 새로운 추천 생성 중 : user_id={user_id}")
+    start_time = time.perf_counter()
+
+    response_data = await _generate_recommendations(db, user_id, top_k, apply_mmr)
+
+    await redis_client.set_recommendation_cache(user_id, response_data, version, top_k, apply_mmr, ttl=3600)
+
     elapsed = time.perf_counter() - start_time
+    strategy = response_data["strategy"]
     metrics.recommendation_latency.labels(strategy=strategy).observe(elapsed)
     metrics.recommendation_requests.labels(strategy=strategy).inc()
     logger.info(f"추천 생성 소요 시간: {elapsed * 1000: .1f}ms, strategy={strategy}")
-    logger.info(f"추천 완료 및 캐싱 : user_id={user_id}, count={len(response_items)}, strategy={strategy}")
-    
+    logger.info(
+        f"추천 완료 및 캐싱 : user_id={user_id}, "
+        f"count={len(response_data['recommendations'])}, strategy={strategy}"
+    )
+
     return RecommendationResponse(**response_data)
+
+
+@router.get("",response_model=RecommendationResponse)
+async def get_my_recommendations(
+    top_k: int = Query(10, ge=1, le=100, description="추천 영화 개수"),
+    apply_mmr: bool = Query(True, description="MMR 다양성 보장 적용 여부"),
+    current_user: User = Depends(rate_limit_by_user("recommendations", limit=60, window_seconds=60)),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    로그인한 사용자 맞춤 추천 (Redis 캐싱)
+
+    - top_k : 추천할 영화 개수 (기본 10개)
+    - apply_mmr : MMR 다양성 보정 적용 여부 (default True)
+    """
+    return await _get_or_generate_recommendations(db, current_user.id, top_k, apply_mmr)
+
 
 @router.get("/{user_id}", response_model=RecommendationResponse)
 async def get_recommendations_by_user_id(
     user_id: int,
     top_k: int = Query(10, ge=1, le=100, description="추천 영화 개수"),
+    apply_mmr: bool = Query(True, description="MMR 다양성 보장 적용 여부"),
+    current_user: User = Depends(rate_limit_by_user("recommendations", limit=60, window_seconds=60)),
     db: AsyncSession = Depends(get_db)
 ):
     """
-    사용자 맞춤 영화 추천
-    
-    - **user_id**: 사용자 ID (training_user_id)
+    특정 사용자의 맞춤 추천 조회 (관리자 전용 - 본인이 아닌 임의 user_id 조회 시)
+
+    GET /recommendations와 동일한 전략 선택/캐싱 로직을 공유함 (같은 user_id라면
+    누가 조회하든 동일한 결과를 반환함).
+
+    - **user_id**: 서비스 사용자 ID
     - **top_k**: 추천할 영화 개수 (기본 10개)
+    - **apply_mmr**: MMR 다양성 보정 적용 여부 (default True)
     """
-    
-    # 모든 영화 ID 가져오기
-    result = await db.execute(select(Movie.id))
-    all_movie_ids = [row[0] for row in result.fetchall()]
-    
-    if not all_movie_ids:
-        raise HTTPException(status_code=404, detail="영화 데이터가 없습니다")
-    
-    # 추천
-    rec = get_recommender()
-    recommendations = rec.recommend(user_id, all_movie_ids, top_k)
-    
-    # 영화 정보 조회
-    movie_ids = [r['movie_id'] for r in recommendations]
-    result = await db.execute(
-        select(Movie).where(Movie.id.in_(movie_ids))
-    )
-    movies = {m.id: m for m in result.scalars().all()}
-    
-    # 결과 조합
-    response_items = []
-    for rec_item in recommendations:
-        movie_id = rec_item['movie_id']
-        if movie_id in movies:
-            movie = movies[movie_id]
-            response_items.append(
-                RecommendationItem(
-                    movie_id=movie.id,
-                    title=movie.title,
-                    predicted_rating=round(rec_item['predicted_rating'], 2),
-                    genres=movie.genres
-                )
-            )
-    
-    return RecommendationResponse(
-        user_id=user_id,
-        strategy="ncf",
-        recommendations=response_items
-    )
+
+    # 관리자만 임의의 user_id를 조회할 수 있음 (그 외에는 본인 것만 허용)
+    if current_user.role != "admin" and current_user.id != user_id:
+        raise HTTPException(status_code=403, detail="다른 사용자의 추천을 조회할 권한이 없습니다")
+
+    return await _get_or_generate_recommendations(db, user_id, top_k, apply_mmr)
 
 
 @router.post("/predict", response_model=PredictionResponse)
-async def predict_ratings(request: PredictionRequest):
+async def predict_ratings(
+    request: PredictionRequest,
+    current_user: User = Depends(rate_limit_by_user("predict", limit=30, window_seconds=60))
+):
     """
-    특정 영화들에 대한 평점 예측
-    
-    - **user_id**: 사용자 ID (training_user_id)
-    - **movie_ids**: 예측할 영화 ID 목록
+    특정 영화들에 대한 평점 예측 (관리자 전용 - 임의 user_id 조회)
+
+    - **user_id**: 서비스 사용자 ID
+    - **movie_ids**: 예측할 영화 ID 목록 (최대 100개)
     """
-    
+
+    # 관리자만 임의의 user_id를 조회할 수 있음 (그 외에는 본인 것만 허용)
+    if current_user.role != "admin" and current_user.id != request.user_id:
+        raise HTTPException(status_code=403, detail="다른 사용자의 예측 결과를 조회할 권한이 없습니다")
+
     rec = get_recommender()
     predictions = rec.predict(request.user_id, request.movie_ids)
     
