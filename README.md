@@ -59,12 +59,9 @@ cd recommend_project
 
 ### 3. 환경 설정
 ```bash
-# 가상환경 생성 및 활성화
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-
-# 패키지 설치
-pip install -r requirements.txt
+# uv가 pyproject.toml / uv.lock 기준으로 가상환경(.venv)을 만들고 패키지를 설치합니다.
+# https://docs.astral.sh/uv/getting-started/installation/
+uv sync --frozen
 ```
 
 ### 4. 환경 변수 설정
@@ -140,7 +137,8 @@ recommend_project/
 ├── alembic/                   # DB 마이그레이션
 ├── docker-compose.yml
 ├── pytest.ini                 # pytest 설정
-└── requirements.txt
+├── pyproject.toml              # 의존성 정의 (uv)
+└── uv.lock                     # 잠금 파일 (uv)
 ```
 
 ---
