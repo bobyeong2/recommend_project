@@ -18,6 +18,15 @@ services:
       REFRESH_TOKEN_EXPIRE_DAYS: 7
     volumes:
       - .:/app
+      # 이미지 빌드 시 uv가 /app/.venv에 만든 가상환경을, 위의 소스 바인드마운트가
+      # 덮어써서 사라지게(= uvicorn을 못 찾게) 하지 않으려면 이 경로만 따로
+      # anonymous volume으로 떼어내야 함 (Node.js의 node_modules와 동일한 문제/해법)
+      - /app/.venv
+      # 같은 이유로 /app/logs도 분리함: Dockerfile이 빌드 시 이 디렉터리를
+      # appuser(비root) 소유로 만들어두지만, 호스트의 logs/ 바인드마운트가 그걸
+      # 덮어쓰면서 appuser가 쓸 수 없는 권한으로 바뀌어 로그 파일 생성이
+      # PermissionError로 실패하고 앱이 아예 기동하지 못함
+      - /app/logs
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/ready').status == 200 else 1)"]

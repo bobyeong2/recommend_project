@@ -36,7 +36,13 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
-        case_sensitive=False
+        case_sensitive=False,
+        # docker-compose.yml이 자체 변수 치환(${MYSQL_ROOT_PASSWORD} 등)에 쓰는
+        # 변수들도 같은 .env 파일에 있고, 그 .env 파일 자체가 컨테이너에 바인드마운트
+        # 되어 있어서 Settings가 그대로 읽어버림. 이 Settings 클래스가 선언하지 않은
+        # 키라고 에러 내지 않도록 무시함 (compose 전용 변수와 앱 설정을 같은 파일에
+        # 같이 두는 현재 구조에서는 필수).
+        extra="ignore",
     )
 
     
