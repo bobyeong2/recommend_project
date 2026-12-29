@@ -1,0 +1,12 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # blue-green에는 'app' 서비스가 없음 (bob_app_blue/bob_app_green). nginx를 통해
+  # "현재 활성 색상"의 /metrics를 긁음 - 둘 다 긁고 싶다면 별도 job을 추가하고
+  # 비활성 색상의 결과는 alerting에서 적절히 처리할 것.
+  - job_name: "bob_app_active"
+    static_configs:
+      - targets: ["nginx:80"]
+    metrics_path: "/metrics"

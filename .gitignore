@@ -163,3 +163,8 @@ models/*.pth
 movie_features.pkl
 data/
 logs/
+
+# Blue-Green 배포: switch_traffic.sh가 런타임에 덮어쓰는 nginx 활성 설정.
+# 배포 서버에서의 로컬 변경이 git pull과 충돌하지 않도록 추적하지 않음
+# (nginx/active/upstream.conf.default가 부트스트랩용 기본값을 제공함).
+nginx/active/upstream.conf

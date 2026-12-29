@@ -1,0 +1,48 @@
+#!/bin/bash
+
+# Blue-Green 배포 스크립트
+# Usage ./deploy.sh [blue|green]
+
+set -euo pipefail
+
+COLOR="${1:-}"
+PROJECT_DIR="/home/deploy/bob_project"
+
+if [ "$COLOR" != "blue" ] && [ "$COLOR" != "green" ]; then
+    echo "Usage: $0 [blue|green]"
+    exit 1
+fi
+
+echo "===== Deploying $COLOR ====="
+cd "$PROJECT_DIR"
+
+# 최신코드 pull
+echo "Pulling latest code ..."
+git pull origin main
+
+# nginx/active/upstream.conf는 git에 커밋되지 않음 (switch_traffic.sh가 배포 서버에서
+# 직접 덮어쓰는 런타임 상태라서 git pull과 충돌하지 않도록 .gitignore 처리됨).
+# 최초 1회(또는 디렉터리가 비어있는 경우) 기본값(blue)으로 부트스트랩함.
+if [ ! -f "nginx/active/upstream.conf" ]; then
+    echo "Bootstrapping nginx/active/upstream.conf from default (blue)..."
+    cp nginx/active/upstream.conf.default nginx/active/upstream.conf
+fi
+
+# 공유 의존성(mysql/redis)과 nginx가 아직 없다면 함께 올림. --no-deps로
+# 애플리케이션 컨테이너만 기동/재생성해, 운영 중인 공유 인프라가 의도치
+# 않게 재생성되는 것을 막음.
+echo "Ensuring shared infrastructure (mysql/redis/nginx) is up..."
+docker compose -f docker-compose.blue-green.yml up -d mysql redis nginx
+
+# container build and Run
+echo "Building and starting bob_app_$COLOR..."
+docker compose -f docker-compose.blue-green.yml up -d --no-deps --build "bob_app_$COLOR"
+
+# Health check waiting
+echo "Waiting for container to be ready....."
+if ./scripts/health_check.sh "$COLOR"; then
+    echo "===== DEPLOYMENT of $COLOR completed successfully ====="
+else
+    echo "===== DEPLOYMENT of $COLOR failed ====="
+    exit 1
+fi
