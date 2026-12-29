@@ -18,6 +18,10 @@ services:
       REFRESH_TOKEN_EXPIRE_DAYS: 7
     volumes:
       - .:/app
+      # 이미지 빌드 시 uv가 /app/.venv에 만든 가상환경을, 위의 소스 바인드마운트가
+      # 덮어써서 사라지게(= uvicorn을 못 찾게) 하지 않으려면 이 경로만 따로
+      # anonymous volume으로 떼어내야 함 (Node.js의 node_modules와 동일한 문제/해법)
+      - /app/.venv
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/ready').status == 200 else 1)"]
