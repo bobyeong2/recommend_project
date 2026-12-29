@@ -75,7 +75,7 @@ pipeline {
 
                     sh """
                         ssh -i ${SSH_KEY} -p 2222 ${DEPLOY_SERVER} \
-                        'cd ${DEPLOY_DIR} && ./scripts/deploy.sh ${env.DEPLOY_COLOR}'
+                        'cd ${DEPLOY_DIR} && ./scripts/deploy.sh ${env.DEPLOY_COLOR} ${env.GIT_COMMIT}'
                     """
                 }
             }
@@ -98,10 +98,16 @@ pipeline {
                     // nginx 리로드 성공 신호(switch_traffic.sh의 종료 코드)만으로는
                     // 실제로 요청이 새 컬러로 가고 있는지 보장하지 않음. 이전 컬러를
                     // 내리기 전에 nginx를 통해 실제로 응답이 오는지 한 번 더 확인함.
-                    sh """
-                        ssh -i ${SSH_KEY} -p 2222 ${DEPLOY_SERVER} \
-                        'status=\$(curl -sS --connect-timeout 2 --max-time 5 -o /dev/null -w "%{http_code}" http://localhost:8100/health); [ "\$status" = "200" ]'
-                    """
+                    sh '''
+                        ssh -i "$SSH_KEY" -p 2222 "$DEPLOY_SERVER" bash -s -- "$DEPLOY_COLOR" <<'REMOTE'
+                        set -euo pipefail
+                        response=$(curl -sS --connect-timeout 2 --max-time 5 -w '\\n%{http_code}' http://localhost:8100/health)
+                        status=$(echo "$response" | tail -n 1)
+                        [ "$status" = "200" ]
+                        color=$(echo "$response" | sed -n 's/.*"color"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p')
+                        [ "$color" = "$1" ]
+REMOTE
+                    '''
                 }
             }
         }

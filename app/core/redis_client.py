@@ -44,8 +44,10 @@ class RedisClient:
             await self.redis.aclose()
             logger.info("Redis 연결 종료")
         
-    def _recommendation_cache_key(self, user_id: int, version: int, top_k: int, apply_mmr: bool) -> str:
-        return f"recommendation:v{version}:{user_id}:{top_k}:{int(apply_mmr)}"
+    def _recommendation_cache_key(
+        self, user_id: int, version: int, top_k: int, apply_mmr: bool, model_version: str
+    ) -> str:
+        return f"recommendation:{model_version}:v{version}:{user_id}:{top_k}:{int(apply_mmr)}"
 
     async def get_recommendation_version(self, user_id: int) -> int:
         """
@@ -68,7 +70,7 @@ class RedisClient:
             return 0
 
     async def get_recommendation_cache(
-        self, user_id: int, version: int, top_k: int, apply_mmr: bool
+        self, user_id: int, version: int, top_k: int, apply_mmr: bool, model_version: str
     ) -> Optional[dict]:
         """
         추천 결과 캐싱 조회
@@ -78,6 +80,8 @@ class RedisClient:
             version: get_recommendation_version()으로 조회한 현재 캐시 세대 번호
             top_k: 요청한 추천 개수 (캐시 키에 포함되어야 함)
             apply_mmr: MMR 다양성 적용 여부 (캐시 키에 포함되어야 함)
+            model_version: 현재 로드된 추천 모델 버전 (캐시 키에 포함되어야 함 - 모델을
+                           교체해도 이전 모델로 계산된 결과가 TTL 동안 계속 반환되는 것을 방지)
 
         Return:
             캐싱된 추천결과 또는 None
@@ -86,7 +90,7 @@ class RedisClient:
             return None
 
         try :
-            key = self._recommendation_cache_key(user_id, version, top_k, apply_mmr)
+            key = self._recommendation_cache_key(user_id, version, top_k, apply_mmr, model_version)
             data = await self.redis.get(key)
 
             if data:
@@ -107,6 +111,7 @@ class RedisClient:
         version: int,
         top_k: int,
         apply_mmr: bool,
+        model_version: str,
         ttl: int = 3600 # 1시간
     ):
         """_summary_
@@ -118,6 +123,7 @@ class RedisClient:
                      조회하면 안 됨 - 그 사이 평점이 바뀌어 버전이 올랐을 수 있음)
             top_k: 요청한 추천 개수 (캐시 키에 포함되어야 함)
             apply_mmr: MMR 다양성 적용 여부 (캐시 키에 포함되어야 함)
+            model_version: 현재 로드된 추천 모델 버전 (캐시 키에 포함되어야 함)
             ttl : 캐시 유효 시간(초)
         """
 
@@ -125,7 +131,7 @@ class RedisClient:
             return None
 
         try :
-            key = self._recommendation_cache_key(user_id, version, top_k, apply_mmr)
+            key = self._recommendation_cache_key(user_id, version, top_k, apply_mmr, model_version)
             await self.redis.setex(
                 key,
                 ttl,

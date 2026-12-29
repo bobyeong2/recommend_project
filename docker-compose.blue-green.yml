@@ -58,7 +58,7 @@ services:
       - green
 
   nginx:
-    image: nginx:alpine
+    image: nginx:1.27-alpine
     container_name: bob_nginx
     ports:
       - "8100:80"  # 8000 → 8100
@@ -67,9 +67,6 @@ services:
       # 디렉터리째 마운트함 (scripts/switch_traffic.sh 상단 주석 참고 - 단일 파일 마운트는
       # Linux에서 파일을 rename으로 교체했을 때 반영되지 않을 수 있음)
       - ./nginx/active:/etc/nginx/active:ro
-    depends_on:
-      bob_app_blue:
-        condition: service_healthy
     restart: unless-stopped
 
   mysql:
@@ -106,7 +103,7 @@ services:
     restart: unless-stopped
 
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v2.54.1
     container_name: bob_prometheus
     ports:
       - "127.0.0.1:9091:9090"  # 9090 → 9091
@@ -121,7 +118,7 @@ services:
     restart: unless-stopped
 
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:11.2.0
     container_name: bob_grafana
     ports:
       - "3001:3000"  # 3000 → 3001

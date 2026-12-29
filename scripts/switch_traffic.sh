@@ -16,7 +16,7 @@
 set -euo pipefail
 
 COLOR="${1:-}"
-PROJECT_DIR="/home/deploy/bob_project"
+PROJECT_DIR="${DEPLOY_PROJECT_DIR:-/home/deploy/bob_project}"
 ACTIVE_DIR="$PROJECT_DIR/nginx/active"
 ACTIVE_FILE="$ACTIVE_DIR/upstream.conf"
 
@@ -28,18 +28,24 @@ fi
 echo "===== Switching traffic to $COLOR ====="
 
 TMP_FILE="$(mktemp "$ACTIVE_DIR/upstream.conf.tmp.XXXXXX")"
+BACKUP_FILE="$ACTIVE_FILE.bak"
+trap 'rm -f "$TMP_FILE"' EXIT
 echo "server bob_app_${COLOR}:8000;" > "$TMP_FILE"
-mv -f "$TMP_FILE" "$ACTIVE_FILE"
-
-# 새로 작성한 설정이 유효한지 먼저 검증한 뒤에만 reload (잘못된 설정으로
-# reload를 시도하면 nginx가 기존 워커를 유지하긴 하지만, 애초에 검증해서
-# 실패를 더 일찍, 더 명확하게 드러내는 편이 나음)
-if ! docker exec bob_nginx nginx -t > /dev/null 2>&1; then
-    echo "✗ nginx 설정 검증 실패 - reload하지 않음"
-    docker exec bob_nginx nginx -t
+if ! cp "$ACTIVE_FILE" "$BACKUP_FILE" || ! mv -f "$TMP_FILE" "$ACTIVE_FILE"; then
+    rm -f "$BACKUP_FILE"
     exit 1
 fi
 
-docker exec bob_nginx nginx -s reload
+# 새로 작성한 설정이 유효한지 먼저 검증한 뒤에만 reload (잘못된 설정으로
+# reload를 시도하면 nginx가 기존 워커를 유지하긴 하지만, 애초에 검증해서
+# 실패를 더 일찍, 더 명확하게 드러내는 편이 나음). 검증이나 reload가 실패하면
+# 디스크의 upstream.conf가 이미 새 색상으로 바뀐 뒤라, 복원하지 않으면
+# "실제로 서빙 중인 색상"과 "파일에 적힌 색상"이 어긋난 채로 남게 됨.
+if ! docker exec bob_nginx nginx -t || ! docker exec bob_nginx nginx -s reload; then
+    mv -f "$BACKUP_FILE" "$ACTIVE_FILE"
+    echo "✗ nginx 검증 또는 reload 실패 - 이전 설정 복원" >&2
+    exit 1
+fi
+rm -f "$BACKUP_FILE"
 
 echo "✓ Traffic switched to bob_app_$COLOR"
