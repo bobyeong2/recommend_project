@@ -1,4 +1,5 @@
 import logging #260324 추가
+import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
@@ -103,7 +104,7 @@ async def health_check():
     Liveness probe: 프로세스가 요청에 응답할 수 있는지만 확인.
     DB/Redis 등 의존성 상태는 /ready를 사용할 것.
     """
-    return {"status": "healthy"}
+    return {"status": "healthy", "color": os.getenv("CONTAINER_NAME", "unknown")}
 
 
 @app.get("/ready")

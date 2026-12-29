@@ -1,24 +1,28 @@
 #!/bin/bash
 
 # Blue-Green 배포 스크립트
-# Usage ./deploy.sh [blue|green]
+# Usage: ./deploy.sh [blue|green] [commit_sha]
 
 set -euo pipefail
 
 COLOR="${1:-}"
+COMMIT_SHA="${2:-}"
 PROJECT_DIR="/home/deploy/bob_project"
 
 if [ "$COLOR" != "blue" ] && [ "$COLOR" != "green" ]; then
-    echo "Usage: $0 [blue|green]"
+    echo "Usage: $0 [blue|green] [commit_sha]"
     exit 1
 fi
 
 echo "===== Deploying $COLOR ====="
 cd "$PROJECT_DIR"
 
-# 최신코드 pull
-echo "Pulling latest code ..."
-git pull origin main
+if [ -n "$COMMIT_SHA" ]; then
+    git fetch origin main
+    git checkout "$COMMIT_SHA"
+else
+    git pull origin main
+fi
 
 # nginx/active/upstream.conf는 git에 커밋되지 않음 (switch_traffic.sh가 배포 서버에서
 # 직접 덮어쓰는 런타임 상태라서 git pull과 충돌하지 않도록 .gitignore 처리됨).
