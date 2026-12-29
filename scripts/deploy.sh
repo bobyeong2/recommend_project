@@ -38,9 +38,17 @@ fi
 echo "Ensuring shared infrastructure (mysql/redis/nginx) is up..."
 docker compose -f docker-compose.blue-green.yml up -d mysql redis nginx
 
-# container build and Run
-echo "Building and starting bob_app_$COLOR..."
-docker compose -f docker-compose.blue-green.yml up -d --no-deps --build "bob_app_$COLOR"
+# 이미지 빌드 → DB 마이그레이션 → 컨테이너 시작 순서로 분리함. blue/green이 DB를
+# 공유하므로, 새 컬러가 트래픽을 받기 전에 (이미 서빙 중인 반대 컬러가 아직
+# 구버전 스키마를 쓰는 동안) 마이그레이션이 적용되어 있어야 함.
+echo "Building bob_app_$COLOR image..."
+docker compose -f docker-compose.blue-green.yml build "bob_app_$COLOR"
+
+echo "Running DB migrations..."
+docker compose -f docker-compose.blue-green.yml run --rm --no-deps "bob_app_$COLOR" alembic upgrade head
+
+echo "Starting bob_app_$COLOR..."
+docker compose -f docker-compose.blue-green.yml up -d --no-deps "bob_app_$COLOR"
 
 # Health check waiting
 echo "Waiting for container to be ready....."
