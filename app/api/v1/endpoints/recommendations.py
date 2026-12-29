@@ -273,8 +273,9 @@ async def _get_or_generate_recommendations(
     # 올라가도, 이 응답은 "계산 시작 시점 기준"의 결과이므로 그 이전 세대로
     # 저장해야 함 (최신 세대로 저장하면 오히려 최신인 척하는 stale 캐시가 됨).
     version = await redis_client.get_recommendation_version(user_id)
+    model_version = get_recommender().model_version
 
-    cached_data = await redis_client.get_recommendation_cache(user_id, version, top_k, apply_mmr)
+    cached_data = await redis_client.get_recommendation_cache(user_id, version, top_k, apply_mmr, model_version)
     if cached_data:
         logger.info(f"캐시에서 추천 결과 반환: user_id={user_id}")
         return RecommendationResponse(**cached_data)
@@ -284,7 +285,7 @@ async def _get_or_generate_recommendations(
 
     response_data = await _generate_recommendations(db, user_id, top_k, apply_mmr)
 
-    await redis_client.set_recommendation_cache(user_id, response_data, version, top_k, apply_mmr, ttl=3600)
+    await redis_client.set_recommendation_cache(user_id, response_data, version, top_k, apply_mmr, model_version, ttl=3600)
 
     elapsed = time.perf_counter() - start_time
     strategy = response_data["strategy"]

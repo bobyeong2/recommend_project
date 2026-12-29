@@ -38,13 +38,22 @@ class MovieRecommender:
             self.service_user_mapping = {}
             self.user_mapping = {}
             self.item_mapping = {}
+            self.model_version = "skip"
             logger.info("SKIP_MODEL_LOAD=true, 모델 로드 생략")
             return
-        
+
+        # 모델 파일의 수정 시각을 추천 캐시 키에 넣을 버전 식별자로 사용함.
+        # Blue-Green 배포로 모델 파일을 교체해도, 캐시 키가 그대로면 TTL(최대 1시간)
+        # 동안 이전 모델이 계산한 결과가 계속 반환되는 문제를 막기 위함.
+        try:
+            self.model_version = str(int(os.path.getmtime(model_path)))
+        except OSError:
+            self.model_version = "unknown"
+
         # torch와 NCF lazy import
         import torch
         from app.ml.models.ncf import NCF
-        
+
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         checkpoint = torch.load(model_path, map_location=self.device)
         
