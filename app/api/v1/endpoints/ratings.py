@@ -10,7 +10,7 @@ from app.models.movie import Movie
 from app.schemas.rating import RatingCreate, RatingUpdate, RatingResponse, RatingWithMovie
 from app.api.dependencies import get_current_user
 from app.core.redis_client import redis_client # 260320 추가
-from app.services.movie_stats_updater import run_update_movie_stats #260323추가
+from app.services.movie_stats_updater import update_movie_stats #260323추가
 import logging # 260320 추가
 from app.core.metrics import metrics
 logger = logging.getLogger(__name__)
@@ -79,7 +79,7 @@ async def create_rating(
     metrics.rating_operations.labels(operation="create").inc()
     
     # movie_stats 갱신 (BackgroundTask)
-    background_tasks.add_task(run_update_movie_stats, rating_data.movie_id)
+    background_tasks.add_task(update_movie_stats, rating_data.movie_id)
     return RatingResponse.model_validate(new_rating)
 
 
@@ -189,7 +189,7 @@ async def update_rating(
     metrics.rating_operations.labels(operation="update").inc()
     
     # movie_stats 갱신(BackgroundTask)
-    background_tasks.add_task(run_update_movie_stats, movie_id)
+    background_tasks.add_task(update_movie_stats, movie_id)
     
     return RatingResponse.model_validate(rating)
 
@@ -231,7 +231,7 @@ async def delete_rating(
     
     metrics.rating_operations.labels(operation="delete").inc()
     # movie_stats 갱신(BackgroundTask)
-    background_tasks.add_task(run_update_movie_stats, movie_id)
+    background_tasks.add_task(update_movie_stats, movie_id)
     
 
 

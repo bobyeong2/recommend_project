@@ -3,7 +3,7 @@ from typing import List, Optional
 
 class PredictionRequest(BaseModel):
     user_id: int = Field(..., description="사용자 ID")
-    movie_ids: List[int] = Field(..., description="예측할 영화 ID 목록")
+    movie_ids: List[int] = Field(..., min_length=1, max_length=100, description="예측할 영화 ID 목록 (최대 100개)")
     
 class PredictionItem(BaseModel):
     movie_id: int

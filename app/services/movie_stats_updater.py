@@ -6,7 +6,6 @@ movie_stats 갱신 유틸 파일
 training_ratings + user_ratings를 합산해 계산함
 
 """
-import asyncio
 import logging
 from sqlalchemy import text
 
@@ -35,7 +34,7 @@ async def update_movie_stats(movie_id: int):
                         COUNT(*) as rating_count,
                         NOW() as updated_at
                     from(
-                            select movie, rating
+                            select movie_id, rating
                                 from training_ratings
                                 where movie_id = :movie_id
                                 union all
@@ -48,27 +47,20 @@ async def update_movie_stats(movie_id: int):
                     ON duplicate key update
                         avg_rating = values(avg_rating),
                         rating_count = values(rating_count),
-                        update_at = NOW()
+                        updated_at = NOW()
                 """
             ), {"movie_id":movie_id})
             
+            await session.execute(text(
+                """
+                    update movie_stats
+                    set avg_rating = 0, rating_count = 0, updated_at = NOW()
+                    where movie_id = :movie_id
+                        and not exists (select 1 from training_ratings where movie_id = :movie_id)
+                        and not exists (select 1 from user_ratings where movie_id = :movie_id)
+                """
+            ), {"movie_id":movie_id})
             await session.commit()
             logger.info(f"movie_stats updated: movie={movie_id}")
     except Exception as e :
         logger.error(f"movie_stats update failed: movie_id={movie_id}, error={e}")
-        
-def run_update_movie_stats(movie_id: int):
-    """
-    BackgroundTask에서 호출하는 동기 wapper
-    
-    fastapi backgroundTasks는 동기 함수도 지원함.
-    새 event loop에서 async 함수를 실행
-    """
-    
-    loop = asyncio.new_event_loop()
-    
-    try:
-        loop.run_until_complete(update_movie_stats(movie_id))
-    finally:
-        loop.close()
-        

@@ -5,6 +5,7 @@ from sqlalchemy import pool
 
 from alembic import context
 
+from app.core.config import settings
 from app.core.database import Base
 from app.models.user import User
 from app.models.movie import Movie
@@ -20,6 +21,11 @@ config = context.config
 # This line sets up loggers basically.
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
+
+# alembic.ini에 DB 접속정보를 하드코딩하지 않고, 앱 설정(.env의 DATABASE_URL)에서 가져옵니다.
+# alembic은 동기 드라이버가 필요하므로 비동기 드라이버(aiomysql)를 pymysql로 치환합니다.
+_sync_db_url = settings.DATABASE_URL.replace("+aiomysql", "+pymysql")
+config.set_main_option("sqlalchemy.url", _sync_db_url)
 
 # add your model's MetaData object here
 # for 'autogenerate' support

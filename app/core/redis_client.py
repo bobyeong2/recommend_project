@@ -41,26 +41,54 @@ class RedisClient:
         Redis 연결 종료
         """
         if self.redis:
-            await self.redis.close()
+            await self.redis.aclose()
             logger.info("Redis 연결 종료")
         
-    async def get_recommendation_cache(self, user_id: int) -> Optional[dict]:
+    def _recommendation_cache_key(self, user_id: int, version: int, top_k: int, apply_mmr: bool) -> str:
+        return f"recommendation:v{version}:{user_id}:{top_k}:{int(apply_mmr)}"
+
+    async def get_recommendation_version(self, user_id: int) -> int:
+        """
+        사용자별 추천 캐시 세대(generation) 번호.
+
+        평점 변경 시 invalidate_user_cache()가 이 값을 증가시킴. 캐시 키에
+        이 버전을 포함시키면, "캐시 조회 시점의 버전"으로 쓴 글은 그 이후
+        버전이 올라가도 다시 읽히지 않고 TTL로 자연스럽게 소멸함 - 기존의
+        SCAN+DELETE 방식보다 쓰기 경합(매 평점 변경마다 키스페이스 스캔)도 없고,
+        "추천 계산 중에 평점이 바뀌어 캐시 삭제 후 오히려 stale 결과가 다시
+        캐싱되는" TOCTOU 레이스도 발생하지 않음.
+        """
+        if not self.redis:
+            return 0
+        try:
+            value = await self.redis.get(f"rec_version:{user_id}")
+            return int(value) if value else 0
+        except Exception as e:
+            logger.error(f"캐시 버전 조회 오류: {e}")
+            return 0
+
+    async def get_recommendation_cache(
+        self, user_id: int, version: int, top_k: int, apply_mmr: bool
+    ) -> Optional[dict]:
         """
         추천 결과 캐싱 조회
-        
+
         Args:
-            iser_id: 사용자 ID
-        
+            user_id: 사용자 ID
+            version: get_recommendation_version()으로 조회한 현재 캐시 세대 번호
+            top_k: 요청한 추천 개수 (캐시 키에 포함되어야 함)
+            apply_mmr: MMR 다양성 적용 여부 (캐시 키에 포함되어야 함)
+
         Return:
             캐싱된 추천결과 또는 None
         """
         if not self.redis:
             return None
-        
+
         try :
-            key = f"recommendation:user:{user_id}"
+            key = self._recommendation_cache_key(user_id, version, top_k, apply_mmr)
             data = await self.redis.get(key)
-            
+
             if data:
                 logger.info(f"캐싱 히트 : user_id = {user_id}")
                 metrics.cache_hits.inc()
@@ -71,11 +99,14 @@ class RedisClient:
         except Exception as e :
             logger.error(f"캐싱 조회 오류 : {e}")
             return None
-        
+
     async def set_recommendation_cache(
         self,
         user_id: int,
         recommendations: dict,
+        version: int,
+        top_k: int,
+        apply_mmr: bool,
         ttl: int = 3600 # 1시간
     ):
         """_summary_
@@ -83,86 +114,143 @@ class RedisClient:
         Args:
             user_id : 사용자 ID
             recommendations : 추천 결과
+            version: 추천 계산을 "시작할 때" 조회했던 캐시 세대 번호(끝난 뒤 다시
+                     조회하면 안 됨 - 그 사이 평점이 바뀌어 버전이 올랐을 수 있음)
+            top_k: 요청한 추천 개수 (캐시 키에 포함되어야 함)
+            apply_mmr: MMR 다양성 적용 여부 (캐시 키에 포함되어야 함)
             ttl : 캐시 유효 시간(초)
         """
-        
+
         if not self.redis:
             return None
-        
+
         try :
-            key = f"recommendation:user:{user_id}"
+            key = self._recommendation_cache_key(user_id, version, top_k, apply_mmr)
             await self.redis.setex(
                 key,
                 ttl,
                 json.dumps(recommendations, ensure_ascii=False)
             )
             logger.info(f"캐시 저장 : user_id = {user_id}, ttl={ttl}s")
-            
+
         except Exception as e :
             logger.error(f"캐시 저장 오류: {e}")
-            
+
     async def invalidate_user_cache(self, user_id: int) :
-        """_summary_
+        """
+        사용자의 추천 캐시를 무효화.
+
+        키를 직접 찾아 지우는 대신 세대 번호를 증가시킴 - 그 유저의 기존 캐시
+        엔트리는 전부 "이전 버전" 키가 되어 더 이상 조회되지 않고 TTL로 소멸함.
 
         Args:
             user_id: 사용자 ID
         """
-        
+
         if not self.redis:
             return
-        
+
         try :
-            key = f"recommendation:user:{user_id}"
-            deleted = await self.redis.delete(key)
-            
-            if deleted:
-                logger.info(f"캐시 삭제: user_id={user_id}")
-            else:
-                logger.info(f"캐시 없음: user_id={user_id}")
+            new_version = await self.redis.incr(f"rec_version:{user_id}")
+            logger.info(f"캐시 세대 증가: user_id={user_id}, version={new_version}")
         except Exception as e :
-            logger.error(f"캐시 삭제 오류: {e}")
+            logger.error(f"캐시 무효화 오류: {e}")
             
-    async def blacklist_token(self, token: str, exp: int):
-        """_summary_
-        JWT 토큰 블랙리스트 등록(로그아웃)
-        Args:
-            token (str):  JWT 토큰
-            exp (int): 만료 시간 (Unix timestamp)
+    async def blacklist_token(self, jti: str, exp: int) -> bool:
         """
-        
-        if not self.redis:
-            return
-        
-        try :
-            key = f"blacklist:token:{token}"
-            ttl = exp - int(time.time())
-            
-            if ttl > 0 :
-                await self.redis.setex(key, ttl, "1")
-                logger.info(f"토큰 블랙리스트 등록: ttl={ttl}s")
-                
-        except Exception as e :
-            logger.error(f"토큰 블랙리스트 오류: {e}")
-            
-    async def is_token_blacklisted(self, token: str) -> bool:
-        """_summary_
+        JWT 토큰 무효화 등록 (로그아웃 / 리프레시 로테이션)
+
+        원문 토큰 전체가 아닌 토큰의 jti(고유 ID)만 키로 사용함
+        (Redis에 민감한 원문 토큰 문자열을 그대로 저장하지 않기 위함).
 
         Args:
-            token (str): JWT 토큰
+            jti (str): JWT의 고유 ID 클레임
+            exp (int): 만료 시간 (Unix timestamp)
+
+        Returns:
+            bool: 실제로 블랙리스트 등록에 성공했는지 여부.
+                  호출자(로그아웃/리프레시)는 False인 경우 "무효화됐다"고
+                  사용자에게 거짓 응답하지 않아야 함.
+        """
+
+        if not self.redis:
+            logger.warning(f"토큰 무효화 실패 (Redis 미연결): jti={jti}")
+            return False
+
+        try :
+            key = f"blacklist:jti:{jti}"
+            ttl = exp - int(time.time())
+
+            if ttl > 0 :
+                await self.redis.setex(key, ttl, "1")
+                logger.info(f"토큰 블랙리스트 등록: jti={jti}, ttl={ttl}s")
+            return True
+
+        except Exception as e :
+            logger.error(f"토큰 블랙리스트 오류: jti={jti}, error={e}")
+            return False
+
+    async def is_token_blacklisted(self, jti: str) -> bool:
+        """
+        토큰이 무효화됐는지 확인 (매 인증 요청마다 호출됨).
+
+        Redis 장애 시에는 의도적으로 fail-open(False 반환, 즉 "무효화 안 됨"으로 간주)함.
+        Redis는 추천 캐시 용도로도 쓰이며 선택적 의존성으로 설계되어 있어, 인증 전체를
+        막아버리면 Redis가 단일 장애점이 됨. Access Token 수명이 15분으로 짧아 blast
+        radius가 제한적이라는 점도 감안한 명시적 트레이드오프임. (리프레시 로테이션의
+        재사용 방지는 claim_jti_once()로 별도 fail-closed 처리함)
+
+        Args:
+            jti (str): JWT의 고유 ID 클레임
 
         Returns:
             bool: 블랙리스트 여부
         """
-        
+
         if not self.redis:
+            logger.warning(f"토큰 무효화 확인 불가 (Redis 미연결, fail-open): jti={jti}")
             return False
-        
+
         try :
-            key = f"blacklist:token:{token}"
+            key = f"blacklist:jti:{jti}"
             exists = await self.redis.exists(key)
-            return exists > 0 
+            return exists > 0
         except Exception as e :
-            logger.error(f"블랙리스트 확인 오류: {e}")
+            logger.warning(f"블랙리스트 확인 오류 (fail-open): jti={jti}, error={e}")
+            return False
+
+    async def claim_jti_once(self, jti: str, exp: int) -> bool:
+        """
+        리프레시 토큰 로테이션을 위한 원자적 "1회용 사용" 처리.
+
+        SET NX로 "이 jti가 이미 소비(회전)됐는지" 확인과 등록을 한 번에 원자적으로
+        수행함 (is_token_blacklisted로 확인 후 blacklist_token으로 등록하는 방식은
+        두 호출 사이에 동시 요청이 끼어들 수 있는 TOCTOU 레이스가 있음).
+
+        Redis 장애 시에는 fail-closed(False 반환)함 - 리프레시 로테이션은 보안에
+        민감하고 빈도가 낮은 작업이라, 재사용 방지를 보장할 수 없는 상태에서 조용히
+        통과시키는 것보다는 요청을 거부하는 편이 안전함.
+
+        Args:
+            jti (str): JWT의 고유 ID 클레임
+            exp (int): 만료 시간 (Unix timestamp)
+
+        Returns:
+            bool: True면 "최초 소비" (로테이션 진행 가능), False면 "이미 소비됨
+                  (재사용 시도)" 또는 Redis 장애로 확인 불가.
+        """
+
+        if not self.redis:
+            logger.warning(f"리프레시 로테이션 거부 (Redis 미연결, fail-closed): jti={jti}")
+            return False
+
+        try :
+            key = f"blacklist:jti:{jti}"
+            ttl = max(exp - int(time.time()), 1)
+            claimed = await self.redis.set(key, "1", nx=True, ex=ttl)
+            return bool(claimed)
+        except Exception as e :
+            logger.error(f"리프레시 로테이션 확인 오류 (fail-closed): jti={jti}, error={e}")
             return False
         
 redis_client = RedisClient()

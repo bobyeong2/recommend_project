@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.core.database import get_db
+from app.core.redis_client import redis_client
 from app.core.security import decode_token
 from app.models.user import User
 
@@ -17,7 +18,7 @@ async def get_current_user(
     """현재 인증된 사용자 가져오기"""
     
     token = credentials.credentials
-    
+
     # 토큰 디코딩
     payload = decode_token(token)
     if payload is None:
@@ -25,14 +26,21 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="유효하지 않은 토큰입니다"
         )
-    
+
+    jti = payload.get("jti")
+    if jti and await redis_client.is_token_blacklisted(jti):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="유효하지 않은 토큰입니다"
+        )
+
     # 토큰 타입 확인
     if payload.get("type") != "access":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Access Token이 필요합니다"
         )
-    
+
     # 사용자 조회
     user_id = payload.get("sub")
     if user_id is None:
@@ -40,9 +48,17 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="유효하지 않은 토큰입니다"
         )
-    
+
+    try:
+        user_id_int = int(user_id)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="유효하지 않은 토큰입니다"
+        )
+
     result = await db.execute(
-        select(User).where(User.id == int(user_id))
+        select(User).where(User.id == user_id_int)
     )
     user = result.scalar_one_or_none()
     

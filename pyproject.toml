@@ -1,0 +1,65 @@
+[project]
+name = "bob-movie-recommendation"
+version = "2.2.0"
+description = "Neural Collaborative Filtering 기반 영화 추천 API"
+requires-python = "==3.11.*"
+dependencies = [
+    # FastAPI ("standard" extra bundles uvicorn[standard], httpx, python-multipart,
+    # jinja2, email-validator — so pydantic's EmailStr works without a separate extra)
+    "fastapi[standard]>=0.115,<0.116",
+
+    # Database
+    "sqlalchemy==2.0.36",
+    "aiomysql==0.2.0",
+    "alembic==1.14.0",
+    # Pinned <1.2: SQLAlchemy's aiomysql dialect decides whether to call
+    # connection.ping(False) vs ping() by introspecting pymysql.connections.Connection.ping's
+    # default (not aiomysql's). pymysql>=1.2 changed that default to reconnect=False, which
+    # makes SQLAlchemy call the bare ping() -- and SQLAlchemy's own AsyncAdapt_aiomysql_connection
+    # wrapper requires the 'reconnect' arg with no default, crashing on every pool_pre_ping check
+    # (TypeError: ping() missing 1 required positional argument: 'reconnect'). Confirmed by testing
+    # pymysql 1.1.x vs 1.2.x directly against this exact SQLAlchemy/aiomysql version pair.
+    "pymysql>=1.1,<1.2",
+
+    # Data processing / training scripts
+    "pandas==2.2.3",
+    "chardet==5.2.0",
+    # torch==2.1.0 predates NumPy 2.0's C-API/ABI break; keep NumPy on the 1.x line
+    # to avoid "compiled using NumPy 1.x cannot be run in NumPy 2.x" crashes.
+    "numpy>=1.26,<2",
+    "tqdm>=4.66",
+    "psutil>=5.9",
+
+    # Password & JWT
+    "passlib[bcrypt]==1.7.4",
+    "python-jose[cryptography]==3.3.0",
+    # Pinned deliberately: passlib 1.7.4's bcrypt backend fails to read
+    # bcrypt.__about__.__version__ on bcrypt>=4.1 (the module was removed upstream).
+    "bcrypt==4.0.1",
+
+    # Environment / settings
+    "python-dotenv==1.0.1",
+    "pydantic[email]>=2.9,<3",
+    "pydantic-settings==2.6.1",
+
+    # Redis
+    "redis>=5.0,<6",
+
+    # Utils
+    "python-dateutil==2.9.0.post0",
+
+    # Deep learning (version-matched pair; see NumPy note above)
+    "torch==2.1.0",
+    "torchvision==0.16.0",
+
+    # Observability
+    "prometheus-client==0.24.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "pytest-cov",
+    "httpx",
+]

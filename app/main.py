@@ -7,11 +7,13 @@ from app.core.config import settings
 from app.core.logging_config import setup_logging  #260324 추가
 from app.api.v1.api import api_router
 from app.ml.inference.predictor import MovieRecommender
+from app.core.database import engine
 from app.core.redis_client import redis_client
 from app.middleware.request_logging import RequestLoggingMiddleware  #260324 추가
 
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST #260325 추가
-from starlette.responses import Response
+from sqlalchemy import text
+from starlette.responses import JSONResponse, Response
 setup_logging(log_level="DEBUG" if settings.DEBUG else "INFO")
 logger = logging.getLogger(__name__)
 
@@ -97,17 +99,51 @@ async def root():
 
 @app.get("/health")
 async def health_check():
-    """상세 헬스 체크"""
-    # Redis 연결 상태 확인
-    redis_connected = redis_client.redis is not None
-    
-    return {
-        "status": "healthy",
-        "model_loaded": True,
-        "database": "connected",
-        "redis": "connected" if redis_connected else "disconnected"
-    }
-    
+    """
+    Liveness probe: 프로세스가 요청에 응답할 수 있는지만 확인.
+    DB/Redis 등 의존성 상태는 /ready를 사용할 것.
+    """
+    return {"status": "healthy"}
+
+
+@app.get("/ready")
+async def readiness_check():
+    """
+    Readiness probe: 실제 의존성(DB, Redis, 모델)을 점검해 트래픽을
+    받을 준비가 됐는지 확인. 하나라도 실패하면 503을 반환함.
+    """
+    checks = {}
+
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        checks["database"] = "ok"
+    except Exception as e:
+        checks["database"] = f"error: {e}"
+
+    if redis_client.redis is not None:
+        try:
+            await redis_client.redis.ping()
+            checks["redis"] = "ok"
+        except Exception as e:
+            checks["redis"] = f"error: {e}"
+    else:
+        # Redis는 캐시 전용으로 설계되어 있어 미연결 상태도 "저하된 상태"로 취급,
+        # 서비스 자체를 unready로 만들지는 않음 (app/core/redis_client.py 참고)
+        checks["redis"] = "disconnected (degraded, non-blocking)"
+
+    recommender = MovieRecommender()
+    checks["model"] = "loaded" if (recommender._skip_model or hasattr(recommender, "model")) else "not loaded"
+
+    required_ok = checks["database"] == "ok" and checks["model"] == "loaded"
+
+    status_code = 200 if required_ok else 503
+    return JSONResponse(
+        status_code=status_code,
+        content={"status": "ready" if required_ok else "not_ready", "checks": checks},
+    )
+
+
 @app.get("/metrics")
 async def prometheus_metrics():
     return Response(

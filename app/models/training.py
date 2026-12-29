@@ -16,9 +16,9 @@ class TrainingUser(Base):
     
     # 크롤링 데이터의 원본 user_id (예: du566958)
     original_user_id = Column(String(100), unique=True, nullable=False, index=True)
-    
-    # 타임스탬프
-    created_at = Column(Date, server_default=func.now())
+
+    # 타임스탬프 (DATE 컬럼은 func.now()가 아닌 func.current_date() 사용 - MySQL strict mode 대응)
+    created_at = Column(Date, server_default=func.current_date())
 
 
 class TrainingRating(Base):
@@ -40,9 +40,9 @@ class TrainingRating(Base):
     
     # 출처 (naver, daum, watcha)
     source = Column(String(20), default='crawled')
-    
-    # 타임스탬프
-    created_at = Column(Date, server_default=func.now())
+
+    # 타임스탬프 (DATE 컬럼은 func.now()가 아닌 func.current_date() 사용 - MySQL strict mode 대응)
+    created_at = Column(Date, server_default=func.current_date())
     
     # Unique 제약조건 (한 사용자가 같은 영화에 1개 평점만)
     __table_args__ = (
