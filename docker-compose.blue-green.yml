@@ -58,7 +58,7 @@ services:
       - green
 
   nginx:
-    image: nginx:alpine
+    image: nginx:1.27-alpine
     container_name: bob_nginx
     ports:
       - "8100:80"  # 8000 → 8100
@@ -103,7 +103,7 @@ services:
     restart: unless-stopped
 
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v2.54.1
     container_name: bob_prometheus
     ports:
       - "127.0.0.1:9091:9090"  # 9090 → 9091
@@ -118,7 +118,7 @@ services:
     restart: unless-stopped
 
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:11.2.0
     container_name: bob_grafana
     ports:
       - "3001:3000"  # 3000 → 3001

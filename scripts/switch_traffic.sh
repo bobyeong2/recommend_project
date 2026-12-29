@@ -16,7 +16,7 @@
 set -euo pipefail
 
 COLOR="${1:-}"
-PROJECT_DIR="/home/deploy/bob_project"
+PROJECT_DIR="${DEPLOY_PROJECT_DIR:-/home/deploy/bob_project}"
 ACTIVE_DIR="$PROJECT_DIR/nginx/active"
 ACTIVE_FILE="$ACTIVE_DIR/upstream.conf"
 

@@ -7,7 +7,9 @@ set -euo pipefail
 
 COLOR="${1:-}"
 COMMIT_SHA="${2:-}"
-PROJECT_DIR="/home/deploy/bob_project"
+# Jenkinsfile의 DEPLOY_DIR과 값이 같아야 함 - 두 곳에 따로 하드코딩하는 대신
+# 환경변수로 덮어쓸 수 있게 해 단일 설정 지점을 둠
+PROJECT_DIR="${DEPLOY_PROJECT_DIR:-/home/deploy/bob_project}"
 
 if [ "$COLOR" != "blue" ] && [ "$COLOR" != "green" ]; then
     echo "Usage: $0 [blue|green] [commit_sha]"
