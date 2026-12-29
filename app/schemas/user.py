@@ -34,6 +34,11 @@ class UserLogin(BaseModel):
     password: str
 
 
+class LogoutRequest(BaseModel):
+    # 선택: 함께 보내면 refresh token도 같이 무효화함 (세션을 완전히 종료하려면 권장)
+    refresh_token: Optional[str] = None
+
+
 class Token(BaseModel):
     access_token: str
     refresh_token: str
