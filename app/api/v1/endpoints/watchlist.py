@@ -1,7 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
-from typing import List
+from sqlalchemy.dialects.mysql import insert as mysql_insert
+from typing import List, Optional
 
 from app.core.database import get_db
 from app.models.user import User
@@ -11,6 +12,14 @@ from app.schemas.watchlist import WatchlistItem
 from app.api.dependencies import get_current_user
 
 router = APIRouter()
+
+
+def _parse_genres(raw: Optional[str]) -> Optional[List[str]]:
+    # Movie.genres는 "액션|드라마" 파이프 구분 문자열로 저장됨 (MovieResponse의
+    # genres는 List[str]로 내려가므로, 다른 영화 응답들과 형태를 맞춤)
+    if not raw:
+        return None
+    return [g.strip() for g in raw.split("|") if g.strip()]
 
 
 @router.post("/{movie_id}", response_model=WatchlistItem)
@@ -25,25 +34,29 @@ async def add_to_watchlist(
     if not movie:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="영화를 찾을 수 없습니다")
 
+    # 조회 후 삽입(SELECT-then-INSERT) 방식은 같은 사용자가 같은 영화를 거의 동시에
+    # 두 번 찜할 때(더블클릭 등) 레이스가 생겨 한쪽이 UniqueConstraint 위반으로 500이
+    # 날 수 있음. INSERT ... ON DUPLICATE KEY UPDATE로 원자적 upsert를 수행함
+    # (collect_tmdb_reviews.py의 리뷰 upsert와 동일한 패턴 - 이미 있으면 id를 자기
+    # 자신으로 "갱신"하는 사실상의 no-op)
+    stmt = mysql_insert(Watchlist).values(user_id=current_user.id, movie_id=movie_id)
+    stmt = stmt.on_duplicate_key_update(id=Watchlist.id)
+    await db.execute(stmt)
+    await db.commit()
+
     existing = (
         await db.execute(
             select(Watchlist).where(
                 and_(Watchlist.user_id == current_user.id, Watchlist.movie_id == movie_id)
             )
         )
-    ).scalar_one_or_none()
-
-    if not existing:
-        existing = Watchlist(user_id=current_user.id, movie_id=movie_id)
-        db.add(existing)
-        await db.commit()
-        await db.refresh(existing)
+    ).scalar_one()
 
     return WatchlistItem(
         movie_id=movie.id,
         title=movie.title,
         poster_path=movie.poster_path,
-        genres=movie.genres,
+        genres=_parse_genres(movie.genres),
         added_at=existing.created_at,
     )
 
@@ -104,7 +117,7 @@ async def get_watchlist(
             movie_id=movie.id,
             title=movie.title,
             poster_path=movie.poster_path,
-            genres=movie.genres,
+            genres=_parse_genres(movie.genres),
             added_at=watchlist.created_at,
         )
         for watchlist, movie in result.all()

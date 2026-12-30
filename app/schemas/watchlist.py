@@ -7,7 +7,7 @@ class WatchlistItem(BaseModel):
     movie_id: int
     title: str
     poster_path: Optional[str] = None
-    genres: Optional[str] = None
+    genres: Optional[List[str]] = None
     added_at: Optional[date] = None
 
 

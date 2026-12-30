@@ -1,8 +1,9 @@
+import asyncio
 from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, func
 
 from app.core.database import AsyncSessionLocal
 from app.main import app
@@ -45,6 +46,40 @@ async def test_add_then_list_and_ids():
         list_response = await client.get("/api/v1/watchlist", headers=headers)
         assert len(list_response.json()) == 1
         assert list_response.json()[0]["movie_id"] == movie_id
+
+
+@pytest.mark.asyncio
+async def test_concurrent_add_does_not_500_or_duplicate():
+    """
+    같은 사용자가 같은 영화를 거의 동시에 두 번 찜하면(더블클릭 등), 조회-후-삽입
+    사이의 레이스로 한쪽이 UniqueConstraint 위반 500을 낼 수 있었음 -> 둘 다 200이고
+    실제 행은 하나만 생겨야 함.
+    """
+    movie_id = await _a_movie_id()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        tokens = await _register_and_login(client, f"wlrace{uuid4().hex[:10]}")
+        headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+        user_id = (await client.get("/api/v1/auth/me", headers=headers)).json()["id"]
+
+        responses = await asyncio.gather(
+            client.post(f"/api/v1/watchlist/{movie_id}", headers=headers),
+            client.post(f"/api/v1/watchlist/{movie_id}", headers=headers),
+        )
+
+        for response in responses:
+            assert response.status_code == 200, response.text
+
+        from app.models.watchlist import Watchlist
+
+        async with AsyncSessionLocal() as db:
+            count = (
+                await db.execute(
+                    select(func.count()).select_from(Watchlist).where(
+                        Watchlist.movie_id == movie_id, Watchlist.user_id == user_id
+                    )
+                )
+            ).scalar_one()
+        assert count == 1
 
 
 @pytest.mark.asyncio
