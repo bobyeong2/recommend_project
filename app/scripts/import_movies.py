@@ -30,7 +30,7 @@ async def import_all_movies():
                     "title": row["title"],
                     "original_title": row.get("title_en") if pd.notna(row.get("title_en")) else None,
                     "overview": row.get("story") if pd.notna(row.get("story")) else None,
-                    "genres": str(genres) if genres else None,  # JSON은 나중에, 일단 문자열
+                    "genres": "|".join(genres) if genres else None,  # app/ml/inference/predictor.py의 parse_genres()가 파이프(|) 구분을 기대함
                     "runtime": int(row["runtime"]) if pd.notna(row.get("runtime")) else None,
                     "release_date": f"{int(row['prd_year'])}-01-01" if pd.notna(row.get("prd_year")) else None,
                     "poster_path": row.get("img_src") if pd.notna(row.get("img_src")) else None,
