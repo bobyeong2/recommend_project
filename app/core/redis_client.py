@@ -169,7 +169,33 @@ class RedisClient:
         except Exception as e :
             logger.error(f"캐시 무효화 오류: {e}")
             
-    async def blacklist_tokens(self, tokens: list[tuple[str, int]]) -> bool:
+    async def start_session(self, key: str, ttl: int) -> bool:
+        if not self.redis:
+            return False
+        try:
+            return bool(await self.redis.set(key, "1", nx=True, ex=ttl))
+        except RedisError:
+            logger.exception("Session creation failed")
+            return False
+
+    async def session_active(self, key: str, extend_ttl: Optional[int] = None) -> bool:
+        if not self.redis:
+            raise RedisUnavailableError()
+        try:
+            if extend_ttl is None:
+                return bool(await self.redis.exists(key))
+            # GT returns false for both missing keys and already-longer TTLs.
+            async with self.redis.pipeline(transaction=True) as pipe:
+                pipe.expire(key, extend_ttl, gt=True)
+                pipe.exists(key)
+                _, exists = await pipe.execute()
+                return bool(exists)
+        except RedisError as exc:
+            raise RedisUnavailableError() from exc
+
+    async def blacklist_tokens(
+        self, tokens: list[tuple[str, int]], *, session_key: str
+    ) -> bool:
         """
         여러 토큰의 (jti, exp)를 하나의 Redis 트랜잭션으로 묶어 무효화함.
 
@@ -182,8 +208,10 @@ class RedisClient:
             async with self.redis.pipeline(transaction=True) as pipe:
                 for jti, exp in tokens:
                     pipe.set(f"blacklist:jti:{jti}", "1", exat=exp)
+                pipe.delete(session_key)
                 results = await pipe.execute()
-                return all(results)
+                # A concurrent logout may already have deleted the session.
+                return all(results[:-1])
         except RedisError:
             logger.exception("토큰 일괄 무효화 실패")
             return False

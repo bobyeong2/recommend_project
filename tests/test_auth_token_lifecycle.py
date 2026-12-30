@@ -4,7 +4,10 @@ from uuid import uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from redis.exceptions import RedisError
+
 from app.core.redis_client import redis_client
+from app.core.security import create_access_token, create_refresh_token, decode_token
 from app.main import app
 
 
@@ -24,6 +27,14 @@ async def _register_and_login(client, credentials):
     )
     assert login_response.status_code == 200, login_response.text
     return login_response.json()
+
+
+def _headers(tokens):
+    return {"Authorization": f"Bearer {tokens['access_token']}"}
+
+
+async def _refresh(client, token):
+    return await client.post("/api/v1/auth/refresh", json={"refresh_token": token})
 
 
 @pytest.mark.asyncio
@@ -64,6 +75,10 @@ async def test_logout_revokes_access_token(credentials):
         # 로그아웃 후 같은 access token은 더 이상 통하지 않아야 함
         me_after = await client.get("/api/v1/auth/me", headers=headers)
         assert me_after.status_code == 401, me_after.text
+
+        refresh = tokens["refresh_token"]
+        assert not await redis_client.is_token_blacklisted(decode_token(refresh)["jti"])
+        assert (await _refresh(client, refresh)).status_code == 401
 
 
 @pytest.mark.asyncio
@@ -121,6 +136,15 @@ async def test_two_logins_produce_distinct_tokens(credentials):
         second = await client.post("/api/v1/auth/login", json=login_payload)
         assert first.json()["access_token"] != second.json()["access_token"]
         assert first.json()["refresh_token"] != second.json()["refresh_token"]
+        a, b = first.json(), second.json()
+        assert decode_token(a["access_token"])["sid"] != decode_token(b["access_token"])["sid"]
+        logout = await client.post(
+            "/api/v1/auth/logout", headers=_headers(a), json={"refresh_token": b["refresh_token"]}
+        )
+        assert logout.status_code == 200
+        assert (await _refresh(client, a["refresh_token"])).status_code == 401
+        assert (await client.get("/api/v1/auth/me", headers=_headers(b))).status_code == 200
+        assert (await _refresh(client, b["refresh_token"])).status_code == 200
 
 
 @pytest.mark.asyncio
@@ -131,3 +155,89 @@ async def test_ready_endpoint_reports_ok():
         body = response.json()
         assert body["status"] == "ready"
         assert body["checks"]["database"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_logout_revokes_rotated_pair(credentials):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        original = await _register_and_login(client, credentials)
+        response = await _refresh(client, original["refresh_token"])
+        assert response.status_code == 200
+        rotated = response.json()
+        sid = decode_token(original["access_token"])["sid"]
+        for pair in (original, rotated):
+            for name in ("access_token", "refresh_token"):
+                assert decode_token(pair[name])["sid"] == sid
+
+        logout = await client.post("/api/v1/auth/logout", headers=_headers(original))
+        assert logout.status_code == 200
+        assert (await client.get("/api/v1/auth/me", headers=_headers(rotated))).status_code == 401
+        assert (await _refresh(client, rotated["refresh_token"])).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_logout_during_rotation(credentials, monkeypatch):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        tokens = await _register_and_login(client, credentials)
+        claim = redis_client.claim_jti_once
+
+        async def claim_then_logout(jti, exp):
+            assert await claim(jti, exp)
+            logout = await client.post("/api/v1/auth/logout", headers=_headers(tokens))
+            assert logout.status_code == 200
+            return True
+
+        monkeypatch.setattr(redis_client, "claim_jti_once", claim_then_logout)
+        assert (await _refresh(client, tokens["refresh_token"])).status_code == 401
+        payload = decode_token(tokens["access_token"])
+        assert not await redis_client.redis.exists(f"session:active:{payload['sub']}:{payload['sid']}")
+
+
+@pytest.mark.asyncio
+async def test_invalid_session_claims(credentials):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        tokens = await _register_and_login(client, credentials)
+        payload = decode_token(tokens["access_token"])
+        for extra in ({}, {"sid": "bad"}, {"sid": 123}):
+            claims = {"sub": payload["sub"], "token_version": payload["token_version"], **extra}
+            headers = _headers({"access_token": create_access_token(claims)})
+            assert (await client.get("/api/v1/auth/me", headers=headers)).status_code == 401
+            assert (await _refresh(client, create_refresh_token(claims))).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_session_redis_failure(credentials, monkeypatch):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        tokens = await _register_and_login(client, credentials)
+        exists = redis_client.redis.exists
+
+        async def fail_session_lookup(key):
+            if key.startswith("session:active:"):
+                raise RedisError("session lookup failed")
+            return await exists(key)
+
+        monkeypatch.setattr(redis_client.redis, "exists", fail_session_lookup)
+        assert (await client.get("/api/v1/auth/me", headers=_headers(tokens))).status_code == 503
+        pipeline = redis_client.redis.pipeline
+
+        def failing_pipeline(*args, **kwargs):
+            pipe = pipeline(*args, **kwargs)
+            pipe.execute = AsyncMock(side_effect=RedisError("session extension failed"))
+            return pipe
+
+        monkeypatch.setattr(redis_client.redis, "pipeline", failing_pipeline)
+        assert (await _refresh(client, tokens["refresh_token"])).status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_session_ttl_only_extends():
+    key = f"session:active:0:{uuid4()}"
+    try:
+        assert await redis_client.start_session(key, 60)
+        assert not await redis_client.start_session(key, 10)
+        assert await redis_client.session_active(key, 30)
+        assert 30 < await redis_client.redis.ttl(key) <= 60
+        assert await redis_client.session_active(key, 120)
+        assert 60 < await redis_client.redis.ttl(key) <= 120
+    finally:
+        await redis_client.redis.delete(key)

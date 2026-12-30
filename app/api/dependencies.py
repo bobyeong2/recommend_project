@@ -1,3 +1,5 @@
+from uuid import UUID
+
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,6 +11,32 @@ from app.core.security import decode_token
 from app.models.user import User
 
 security = HTTPBearer()
+
+
+def session_key(user_id: int, sid: str) -> str:
+    return f"session:active:{user_id}:{sid}"
+
+
+def require_sid(payload: dict) -> str:
+    sid = payload.get("sid")
+    if isinstance(sid, str):
+        try:
+            parsed = UUID(sid)
+        except ValueError:
+            pass
+        else:
+            if parsed.version == 4 and str(parsed) == sid:
+                return sid
+    raise HTTPException(status_code=401, detail="Invalid session ID")
+
+
+async def require_session(user_id: int, sid: str, extend_ttl: int | None = None) -> None:
+    try:
+        active = await redis_client.session_active(session_key(user_id, sid), extend_ttl)
+    except RedisUnavailableError as exc:
+        raise HTTPException(status_code=503, detail="Session check unavailable") from exc
+    if not active:
+        raise HTTPException(status_code=401, detail="Inactive session")
 
 
 async def get_current_user(
@@ -66,6 +94,8 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="유효하지 않은 토큰입니다"
         )
+
+    await require_session(user_id_int, require_sid(payload))
 
     result = await db.execute(
         select(User).where(User.id == user_id_int)
