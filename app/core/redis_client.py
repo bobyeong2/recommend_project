@@ -291,5 +291,56 @@ class RedisClient:
         except Exception as e :
             logger.error(f"리프레시 로테이션 확인 오류 (fail-closed): jti={jti}, error={e}")
             return False
-        
+
+    async def record_recommendations_shown(
+        self, user_id: int, movie_strategy_map: dict, ttl: int = 7 * 24 * 60 * 60
+    ) -> None:
+        """
+        추천으로 보여준 영화 id -> 전략을 기록함 (참여도/전환 측정용).
+
+        나중에 사용자가 그 영화를 평가하면(create_rating), 이 기록을 조회해서
+        "추천이 실제로 전환으로 이어졌는지"를 셀 수 있음.
+
+        영화 하나당 별도의 키(rec_shown:{user_id}:{movie_id})로 저장하고 각각
+        독립적인 TTL을 둠 - 처음에 해시 하나(rec_shown:{user_id})에 전부 넣고
+        조회할 때마다 EXPIRE로 해시 전체의 TTL을 갱신하는 방식을 썼었는데, 그러면
+        (1) HSET이 필드를 "병합"만 하지 "교체"하지 않아서 활성 사용자가 호출할
+        때마다 다른 top_k로 본 영화들이 계속 누적돼 사실상 카탈로그 전체로
+        불어날 수 있고, (2) EXPIRE가 해시 전체에 걸리기 때문에 몇 달 전에 한 번
+        본 영화도 최근에 추천을 다시 받기만 하면 TTL이 계속 갱신되어 "최근 노출"
+        이라는 의미가 깨짐. 키별 TTL을 쓰면 각 노출이 정확히 7일 뒤 개별적으로
+        사라짐.
+
+        Redis 장애 시 조용히 넘어감 (참여도 측정은 부가 기능이라 추천 응답
+        자체를 막을 이유가 없음)
+        """
+        if not self.redis or not movie_strategy_map:
+            return
+        try:
+            async with self.redis.pipeline(transaction=True) as pipe:
+                for movie_id, strategy in movie_strategy_map.items():
+                    pipe.set(f"rec_shown:{user_id}:{movie_id}", strategy, ex=ttl)
+                await pipe.execute()
+        except Exception as e:
+            logger.warning(f"추천 노출 기록 오류 (무시): user_id={user_id}, error={e}")
+
+    async def consume_shown_recommendation(self, user_id: int, movie_id: int) -> Optional[str]:
+        """
+        이 영화가 최근 이 사용자에게 추천으로 노출된 적 있다면, 그 전략을 반환하고
+        기록을 지움(소비함). 지우는 이유: 평가 -> 삭제 -> 재평가를 반복해도 같은
+        노출 기록으로 전환이 중복 집계되지 않게 하기 위함
+        """
+        if not self.redis:
+            return None
+        try:
+            key = f"rec_shown:{user_id}:{movie_id}"
+            async with self.redis.pipeline(transaction=True) as pipe:
+                pipe.get(key)
+                pipe.delete(key)
+                value, _ = await pipe.execute()
+            return value
+        except Exception as e:
+            logger.warning(f"추천 노출 조회 오류 (무시): user_id={user_id}, error={e}")
+            return None
+
 redis_client = RedisClient()

@@ -30,7 +30,39 @@ class AppMetrics:
             ["strategy"],
             buckets=[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
         )
-        
+
+        # 평점 5개 이상이라 하이브리드 자격은 되지만, 아직 재학습 전이라 실제
+        # NCF 임베딩이 없어서 콘텐츠 기반으로 폴백한 횟수. rating_count<=4인
+        # "정상적인" 콘텐츠 기반 추천과 구분하기 위해 별도로 셈 - 이 값이 꾸준히
+        # 높으면 재학습 주기가 사용자 증가 속도를 못 따라가고 있다는 신호.
+        # recommendation_requests_total과 마찬가지로 캐시 히트 시에는 전략을
+        # 다시 계산하지 않으므로 "새로 생성된" 요청에 대해서만 집계됨
+        self.embedding_fallback_total = Counter(
+            "embedding_fallback_total",
+            "Hybrid-eligible users served content_based because their NCF embedding is missing "
+            "(needs retrain) - counted on generation only, not cache hits"
+        )
+
+        # 추천이 실제로 노출된 횟수(분모) - recommendation_conversions_total과
+        # 함께 보면 strategy별 전환율(conversions/impressions)을 계산할 수 있음.
+        # recommendation_requests_total과 달리 캐시 히트 시에도 매번 증가함
+        # (사용자가 실제로 화면에서 "본" 횟수 기준)
+        self.recommendation_impressions = Counter(
+            "recommendation_impressions_total",
+            "Individual movie recommendations actually served to a user (cache hits included)",
+            ["strategy"]
+        )
+
+        # 추천으로 보여준 영화를 사용자가 실제로 평가했는지 (참여도/전환 측정).
+        # 주의: 전략마다 서로 다른 사용자군에게 노출되므로(신규=popular,
+        # 평점 5개 미만=content_based 등) 전략 간 단순 비교는 선택 편향이 있음 -
+        # 같은 전략 내에서의 추세를 보거나, 동등 조건 실험으로 보완할 것
+        self.recommendation_conversions = Counter(
+            "recommendation_conversions_total",
+            "Ratings submitted for a movie that was recently shown as a recommendation",
+            ["strategy"]
+        )
+
         # Redis 캐시
         self.cache_hits = Counter(
             "redis_cache_hits_total",
@@ -60,6 +92,14 @@ class AppMetrics:
         self.active_users = Gauge(
             "active_users_current",
             "Currently active users (approximate)"
+        )
+
+        # 하이브리드 자격(평점 5개 이상)이 있는 사용자 중 실제 NCF 임베딩을 보유한
+        # 비율. GET /recommendations/embedding-coverage를 조회할 때마다 갱신됨
+        # (상시 계산되는 값이 아니라 조회 시점 스냅샷)
+        self.ncf_embedding_coverage_ratio = Gauge(
+            "ncf_embedding_coverage_ratio",
+            "Fraction of hybrid-eligible users (5+ ratings) who have a trained NCF embedding"
         )
         
         # 앱 정보

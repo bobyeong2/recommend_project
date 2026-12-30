@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from starlette.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select #260322추가
+from sqlalchemy import select, func #260322추가
 from typing import List, Dict #260322추가
 
 from app.core.database import get_db
@@ -12,6 +12,7 @@ from app.models.user_rating import UserRating # 260320추가
 # from app.models.training import TrainingRating #260322추가
 from app.models.movie_stats import MovieStats #260323추가
 from app.models.user import User # 260320추가
+from app.api.dependencies import get_current_user
 from app.ml.inference.predictor import MovieRecommender
 from app.schemas.recommendation import (
     PredictionRequest,
@@ -191,10 +192,15 @@ async def _generate_recommendations(
 
     elif rating_count <= 4 or not rec.has_user_embedding(user_id):
         # 초기 사용자 또는 (평점은 쌓였지만) 아직 NCF 임베딩이 없는 사용자: CBF 기반
+        has_embedding = rec.has_user_embedding(user_id)
         logger.info(
             f"CBF 기반 추천: user_id={user_id}, rating_count={rating_count}, "
-            f"has_embedding={rec.has_user_embedding(user_id)}"
+            f"has_embedding={has_embedding}"
         )
+        if rating_count > 4 and not has_embedding:
+            # rating_count<=4로 인한 "정상적인" CBF와 구분 - 하이브리드 자격은
+            # 되는데 재학습이 안 돼서 폴백한 경우만 셈
+            metrics.embedding_fallback_total.inc()
         strategy = "content_based"
         reason_template = "좋아하는 영화와 유사한 장르"
 
@@ -277,13 +283,29 @@ async def _generate_recommendations(
     }
 
 
+async def _record_shown(user_id: int, response_data: dict) -> None:
+    """응답에 담긴 추천 영화들을 '방금 이 사용자에게 노출됨'으로 기록함 (참여도 측정용)"""
+    strategy = response_data["strategy"]
+    movie_strategy_map = {item["movie_id"]: strategy for item in response_data["recommendations"]}
+    await redis_client.record_recommendations_shown(user_id, movie_strategy_map)
+    metrics.recommendation_impressions.labels(strategy=strategy).inc(len(movie_strategy_map))
+
+
 async def _get_or_generate_recommendations(
     db: AsyncSession,
     user_id: int,
     top_k: int,
     apply_mmr: bool,
+    track_impressions: bool = True,
 ) -> RecommendationResponse:
-    """캐시 조회 → 없으면 생성 → 캐싱까지 포함한 공통 경로"""
+    """
+    캐시 조회 → 없으면 생성 → 캐싱까지 포함한 공통 경로
+
+    track_impressions: 관리자가 /recommendations/{user_id}로 다른 사용자의 추천을
+    조회하는 경우처럼, "응답을 받는 사람"과 "실제로 화면에서 보는 사람"이 다를 때는
+    False로 넘겨서 노출 기록을 남기지 않음 (안 그러면 그 사용자는 본 적도 없는
+    추천이 노출된 것으로 잘못 집계됨)
+    """
     # 계산 시작 "전" 시점의 캐시 세대를 캡처해둠. 계산 도중 평점이 바뀌어 세대가
     # 올라가도, 이 응답은 "계산 시작 시점 기준"의 결과이므로 그 이전 세대로
     # 저장해야 함 (최신 세대로 저장하면 오히려 최신인 척하는 stale 캐시가 됨).
@@ -293,6 +315,8 @@ async def _get_or_generate_recommendations(
     cached_data = await redis_client.get_recommendation_cache(user_id, version, top_k, apply_mmr, model_version)
     if cached_data:
         logger.info(f"캐시에서 추천 결과 반환: user_id={user_id}")
+        if track_impressions:
+            await _record_shown(user_id, cached_data)
         return RecommendationResponse(**cached_data)
 
     logger.info(f" 새로운 추천 생성 중 : user_id={user_id}")
@@ -301,6 +325,8 @@ async def _get_or_generate_recommendations(
     response_data = await _generate_recommendations(db, user_id, top_k, apply_mmr)
 
     await redis_client.set_recommendation_cache(user_id, response_data, version, top_k, apply_mmr, model_version, ttl=3600)
+    if track_impressions:
+        await _record_shown(user_id, response_data)
 
     elapsed = time.perf_counter() - start_time
     strategy = response_data["strategy"]
@@ -331,6 +357,45 @@ async def get_my_recommendations(
     return await _get_or_generate_recommendations(db, current_user.id, top_k, apply_mmr)
 
 
+@router.get("/embedding-coverage")
+async def get_embedding_coverage(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    (관리자 전용) 하이브리드 자격(평점 5개 이상)이 있는 사용자 중 실제 NCF
+    임베딩을 보유한 비율.
+
+    이 값이 낮게 유지되면, 평점 5개를 채운 사용자들이 계속 콘텐츠 기반으로만
+    서빙되고 있다는 뜻 - 재학습(retrain) 주기가 신규 사용자 증가를 못 따라가고
+    있을 가능성이 큼. 조회할 때마다 ncf_embedding_coverage_ratio 게이지를 갱신함
+    (상시 계산되는 값이 아니라 조회 시점 스냅샷).
+    """
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="관리자만 조회할 수 있습니다")
+
+    rec = get_recommender()
+
+    result = await db.execute(
+        select(UserRating.user_id)
+        .group_by(UserRating.user_id)
+        .having(func.count(UserRating.id) >= 5)
+    )
+    eligible_user_ids = [row[0] for row in result.all()]
+
+    eligible_count = len(eligible_user_ids)
+    with_embedding_count = sum(1 for uid in eligible_user_ids if rec.has_user_embedding(uid))
+    coverage_ratio = (with_embedding_count / eligible_count) if eligible_count else 0.0
+
+    metrics.ncf_embedding_coverage_ratio.set(coverage_ratio)
+
+    return {
+        "eligible_users": eligible_count,
+        "users_with_embedding": with_embedding_count,
+        "coverage_ratio": round(coverage_ratio, 4),
+    }
+
+
 @router.get("/{user_id}", response_model=RecommendationResponse)
 async def get_recommendations_by_user_id(
     user_id: int,
@@ -354,7 +419,12 @@ async def get_recommendations_by_user_id(
     if current_user.role != "admin" and current_user.id != user_id:
         raise HTTPException(status_code=403, detail="다른 사용자의 추천을 조회할 권한이 없습니다")
 
-    return await _get_or_generate_recommendations(db, user_id, top_k, apply_mmr)
+    # 관리자가 "다른" 사용자를 조회하는 경우, 그 사용자는 실제로 화면에서 본 적이
+    # 없으므로 노출 기록을 남기지 않음 (본인이 이 엔드포인트로 자기 걸 보는 경우는
+    # 정상적으로 기록함)
+    return await _get_or_generate_recommendations(
+        db, user_id, top_k, apply_mmr, track_impressions=(current_user.id == user_id)
+    )
 
 
 @router.post("/predict", response_model=PredictionResponse)
