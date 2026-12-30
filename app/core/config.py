@@ -35,7 +35,20 @@ class Settings(BaseSettings):
         "http://127.0.0.1:3000"
     ]
     REDIS_URL: str = "redis://localhost:6379/0"  # 기본값
-    
+
+    # 이메일 발송용 SMTP 설정. SMTP_HOST가 비어있으면 실제로 발송하지 않고 로그만
+    # 남김(개발 환경 기본값) - 운영 환경에서는 이 값들만 채워 넣으면 코드 변경 없이
+    # 실제 발송으로 전환됨
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_EMAIL: str = ""
+    SMTP_USE_TLS: bool = True
+
+    # 비밀번호 재설정/이메일 인증 링크를 만들 때 쓰는 프론트엔드 기본 주소
+    FRONTEND_BASE_URL: str = "http://localhost:5173"
+
     # Pydantic v2 방식
     model_config = SettingsConfigDict(
         env_file=".env",
