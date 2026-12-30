@@ -7,6 +7,8 @@ from collections import Counter
 import logging
 import os
 
+from app.genres import jaccard_similarity, parse_genres
+
 logger = logging.getLogger(__name__)
 
 class MovieRecommender:
@@ -161,20 +163,6 @@ class MovieRecommender:
     def apply_mmr_diversity(self, candidates: List[Dict], top_k: int = 10, lambda_param: float = 0.7) -> List[Dict]:
         if not candidates or len(candidates) <= top_k:
             return candidates[:top_k]
-        
-        def parse_genres(genres):
-            if not genres:
-                return set()
-            if isinstance(genres, str):
-                return set(genres.split("|"))
-            return set(genres)
-        
-        def jaccard_similarity(genres1, genres2):
-            if not genres1 or not genres2:
-                return 0.0
-            intersection = len(genres1 & genres2)
-            union = len(genres1 | genres2)
-            return intersection / union if union > 0 else 0.0
         
         for cand in candidates:
             cand["_genres_set"] = parse_genres(cand.get("genres",""))

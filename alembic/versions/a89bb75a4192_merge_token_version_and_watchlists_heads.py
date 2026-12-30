@@ -5,7 +5,7 @@ Revises: 381072040bef
 Create Date: 2026-12-30 06:42:22.801525
 
 이 리비전은 원래 token_version(381072040bef)과 watchlists(59785583ebda) 두
-head를 합치는 병합 리비전이었음. 이후 PR #67에서 watchlists 기능 자체가
+head를 합치는 병합 리비전이었음. 이후 watchlists 기능 자체가
 되돌려지면서 59785583ebda 마이그레이션 파일이 삭제됐는데, 이 파일이 여전히
 그 리비전을 down_revision으로 참조하고 있어서 `alembic`이 "Revision
 59785583ebda ... is not present"로 크래시했음 (모든 브랜치의 CI를 막던
