@@ -118,31 +118,33 @@ async def get_candidate_movies_with_genres(
     ]
 
 
-async def get_movie_average_scores(
+async def get_hybrid_candidates(
     db: AsyncSession,
-    candidate_movie_ids: List[int],
-) -> Dict[int, float]:
+    rated_movie_ids: set[int],
+) -> tuple[list[int], dict[int, float]]:
     """
-    후보 영화들의 movie_stats 평균 평점 조회 (하이브리드 랭킹의 비개인화 성분)
+    하이브리드 추천 후보 영화 id와 평균 평점을 한 번의 쿼리로 함께 조회함.
 
-    이름/문서 주의: 이 함수는 "협업 필터링"이 아니라 영화별 전체 평균 평점(비개인화
-    집계 신호)을 반환함. 사용자별로 다른 값이 나오지 않으므로 실제 유저-기반 CF가
-    필요하면 별도로 구현해야 함.
-
-    기존: training_ratings 79M row 에서 candiate 2만개 groupby (약7 - 9분)
-    개선: movie_stats에서 candidate IN 조회 (밀리초)
+    movie_stats에 LEFT JOIN하여 평점 통계가 없는 영화도 candidate_movie_ids에는
+    포함하되(NCF 점수만으로 랭킹), avg_scores에는 통계가 있는 영화만 담음.
+    기존에는 전체 2만여 개 movie_code 영화를 먼저 조회해 Python에서 평가한
+    영화를 제외한 뒤, 그 2만개를 다시 IN절로 movie_stats에서 조회했음
+    (candidate 조회 ~98ms + 평균 평점 조회 ~105ms, 전체 응답의 ~90%).
+    사용자가 평가한 영화 수는 적으므로 NOT IN으로 한 번에 제외/조인하면
+    동일한 결과를 훨씬 빠르게 얻을 수 있음.
     """
-    if not candidate_movie_ids:
-        return {}
     result = await db.execute(
-        select(MovieStats.movie_id, MovieStats.avg_rating)
-        .where(MovieStats.movie_id.in_(candidate_movie_ids))
+        select(Movie.id, MovieStats.avg_rating)
+        .outerjoin(MovieStats, Movie.id == MovieStats.movie_id)
+        .where(Movie.movie_code.isnot(None), Movie.id.notin_(rated_movie_ids))
     )
-
-    return {
-        row.movie_id: float(row.avg_rating)
-        for row in result.fetchall()
-    }
+    candidate_movie_ids = []
+    avg_scores = {}
+    for movie_id, avg_rating in result:
+        candidate_movie_ids.append(movie_id)
+        if avg_rating is not None:
+            avg_scores[movie_id] = float(avg_rating)
+    return candidate_movie_ids, avg_scores
 
 
 async def _generate_recommendations(
@@ -166,13 +168,10 @@ async def _generate_recommendations(
     user_ratings = result.scalars().all()
     rating_count = len(user_ratings)
 
-    # 모든 영화 ID를 가져오기
-    # get_candidate_movies_with_genres와 동일한 이유로 개인화 추천 후보는
-    # movie_code가 있는(장르·평점 이력이 갖춰진) 큐레이션 데이터셋으로 한정함
-    result = await db.execute(select(Movie.id).where(Movie.movie_code.isnot(None)))
-    all_movie_ids = [row[0] for row in result.fetchall()]
-
-    if not all_movie_ids:
+    curated_id = await db.scalar(
+        select(Movie.id).where(Movie.movie_code.isnot(None)).limit(1)
+    )
+    if curated_id is None:
         raise HTTPException(status_code=404, detail="영화 데이터가 없습니다.")
 
     # 전략 선택: 평점 개수뿐 아니라 실제 NCF 임베딩 보유 여부도 함께 고려함.
@@ -217,10 +216,7 @@ async def _generate_recommendations(
         strategy = "hybrid"
         reason_template = "당신의 평점 패턴 기반 개인화 추천"
         rated_movie_ids = {r.movie_id for r in user_ratings}
-        candidate_movie_ids = [mid for mid in all_movie_ids if mid not in rated_movie_ids]
-
-        # 영화별 평균 평점(비개인화 성분)
-        avg_scores = await get_movie_average_scores(db, candidate_movie_ids)
+        candidate_movie_ids, avg_scores = await get_hybrid_candidates(db, rated_movie_ids)
 
         # 하이브리드 추천
         recommendations = await run_in_threadpool(

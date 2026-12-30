@@ -77,7 +77,18 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="사용자를 찾을 수 없습니다"
         )
-    
+
+    # 비밀번호 재설정 시 token_version이 증가함 - 토큰에 박힌 값과 다르면 그
+    # 재설정 이전에 발급된 토큰이라는 뜻이므로 거부함 (탈취된 토큰이 비밀번호를
+    # 바꿔도 만료 시한까지 계속 쓰이는 것을 막기 위함). 이 필드가 생기기 전에
+    # 발급된 토큰에는 claim 자체가 없으므로, 없으면 0으로 간주해 기존 세션이
+    # 전부 즉시 로그아웃되지 않게 함
+    if payload.get("token_version", 0) != user.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="유효하지 않은 토큰입니다"
+        )
+
     if not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

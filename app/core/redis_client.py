@@ -343,4 +343,62 @@ class RedisClient:
             logger.warning(f"추천 노출 조회 오류 (무시): user_id={user_id}, error={e}")
             return None
 
+    async def create_one_time_token(self, prefix: str, token: str, value: str, ttl: int) -> bool:
+        """
+        비밀번호 재설정/이메일 인증처럼 "1회용 토큰 -> 값" 매핑이 필요한 흐름에서
+        공통으로 씀. value는 호출하는 쪽에서 정하는 임의의 문자열(예: 비밀번호
+        재설정은 발급 시점의 token_version까지 같이 묶어서 "{user_id}:{token_version}"
+        형태로 저장함 - 나중에 그 토큰을 쓸 때 그 사이 다른 재설정이 먼저 일어나지
+        않았는지 확인할 수 있게 함). NX로 생성해서(토큰 문자열 자체는
+        secrets.token_urlsafe로 만들어 충돌 가능성이 무시할 수준이지만) 혹시 모를
+        덮어쓰기를 방지함.
+
+        Redis 장애 시 False 반환(fail-closed) - 토큰을 저장 못 했는데 "메일을
+        보냈다"고 해버리면, 사용자는 링크를 받고도 영원히 쓸 수 없는 토큰을
+        갖게 됨
+        """
+        if not self.redis:
+            logger.warning(f"1회용 토큰 생성 실패 (Redis 미연결): prefix={prefix}")
+            return False
+        try:
+            key = f"{prefix}:{token}"
+            created = await self.redis.set(key, value, nx=True, ex=ttl)
+            return bool(created)
+        except Exception as e:
+            logger.error(f"1회용 토큰 생성 오류: prefix={prefix}, error={e}")
+            return False
+
+    async def consume_one_time_token(self, prefix: str, token: str) -> Optional[str]:
+        """토큰을 조회하고 동시에 삭제함(1회용 소비) - 유효하면 저장했던 값, 아니면 None"""
+        if not self.redis:
+            return None
+        try:
+            key = f"{prefix}:{token}"
+            async with self.redis.pipeline(transaction=True) as pipe:
+                pipe.get(key)
+                pipe.delete(key)
+                value, _ = await pipe.execute()
+            return value
+        except Exception as e:
+            logger.error(f"1회용 토큰 소비 오류: prefix={prefix}, error={e}")
+            return None
+
+    async def claim_cooldown(self, key: str, ttl: int) -> bool:
+        """
+        쿨다운 키를 원자적으로 선점함 - 이미 선점되어 있으면 False(쿨다운 중),
+        처음이면 True를 반환하고 ttl 동안 키를 잠금. 비밀번호 재설정/이메일 인증
+        메일을 특정 수신자에게 짧은 시간 안에 반복 발송(스팸)하는 것을 막는 데 씀.
+
+        Redis 장애 시 True(통과) - 쿨다운은 어뷰징 완화용 부가 기능이라, Redis
+        장애가 핵심 기능(메일 발송 요청 자체)을 막으면 안 됨
+        """
+        if not self.redis:
+            return True
+        try:
+            claimed = await self.redis.set(key, "1", nx=True, ex=ttl)
+            return bool(claimed)
+        except Exception as e:
+            logger.warning(f"쿨다운 확인 오류 (통과): key={key}, error={e}")
+            return True
+
 redis_client = RedisClient()
