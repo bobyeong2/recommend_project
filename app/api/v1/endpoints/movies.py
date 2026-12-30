@@ -51,7 +51,7 @@ def _apply_filters(
         # 비교해서 "액션"이 "SF액션" 같은 다른 장르의 부분 문자열로 잘못 매칭되지
         # 않게 함 (단순 LIKE %genre% 는 부분일치 오탐이 가능했음)
         padded_genres = func.concat("|", Movie.genres, "|")
-        stmt = stmt.where(padded_genres.like(f"%|{genre}|%"))
+        stmt = stmt.where(padded_genres.contains(f"|{genre}|", autoescape=True))
     if year_from is not None:
         # func.year(release_date)로 비교하면 release_date의 인덱스를 못 쓰게 되므로
         # (현재는 인덱스가 없어 당장 영향은 없지만) 나중에 인덱스를 추가해도 그대로
@@ -59,7 +59,7 @@ def _apply_filters(
         # unknown(= false)이 되어 자연스럽게 제외됨
         stmt = stmt.where(Movie.release_date >= date(year_from, 1, 1))
     if year_to is not None:
-        stmt = stmt.where(Movie.release_date < date(year_to + 1, 1, 1))
+        stmt = stmt.where(Movie.release_date <= date(year_to, 12, 31))
     return stmt
 
 
@@ -73,8 +73,8 @@ async def get_movies(
     skip: int = Query(0, ge=0),
     limit: int = Query(20,ge=1,le=100),
     genre: Optional[str] = Query(None, description="장르 부분 일치 필터 (예: 액션)"),
-    year_from: Optional[int] = Query(None, description="개봉연도 하한"),
-    year_to: Optional[int] = Query(None, description="개봉연도 상한"),
+    year_from: Optional[int] = Query(None, ge=1, le=9999, description="개봉연도 하한"),
+    year_to: Optional[int] = Query(None, ge=1, le=9999, description="개봉연도 상한"),
     sort_by: SortBy = Query("popularity", description="정렬 기준"),
     order: Literal["asc", "desc"] = Query("desc", description="정렬 방향"),
     db: AsyncSession = Depends(get_db)
@@ -94,8 +94,8 @@ async def search_movies(
     skip: int = Query(0, ge=0),
     limit: int = Query(20,ge=1,le=100),
     genre: Optional[str] = Query(None, description="장르 부분 일치 필터 (예: 액션)"),
-    year_from: Optional[int] = Query(None, description="개봉연도 하한"),
-    year_to: Optional[int] = Query(None, description="개봉연도 상한"),
+    year_from: Optional[int] = Query(None, ge=1, le=9999, description="개봉연도 하한"),
+    year_to: Optional[int] = Query(None, ge=1, le=9999, description="개봉연도 상한"),
     sort_by: SortBy = Query("popularity", description="정렬 기준"),
     order: Literal["asc", "desc"] = Query("desc", description="정렬 방향"),
     db: AsyncSession = Depends(get_db)

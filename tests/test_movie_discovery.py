@@ -1,3 +1,4 @@
+from datetime import date
 from uuid import uuid4
 
 import pytest
@@ -37,6 +38,60 @@ BASE = "/api/v1/recommendations/not-interested"
 async def client():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as session:
         yield session
+
+
+@pytest.fixture(params=["/api/v1/movies", "/api/v1/movies/search"])
+def fetch_movies(request, client):
+    async def fetch(**params):
+        if request.param.endswith("/search"):
+            params["q"] = "boundary"
+        return await client.get(request.param, params=params)
+
+    return fetch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["year_from", "year_to"])
+@pytest.mark.parametrize("year", [0, 10000])
+async def test_invalid_movie_year(fetch_movies, field, year):
+    response = await fetch_movies(**{field: year})
+    assert response.status_code == 422, response.text
+    assert ["query", field] in [error["loc"] for error in response.json()["detail"]]
+
+
+@pytest_asyncio.fixture
+async def movie_db(monkeypatch):
+    async with AsyncSessionLocal() as db:
+        monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+        yield db
+
+
+@pytest.mark.asyncio
+async def test_movie_year_upper_bound(fetch_movies, movie_db):
+    genre = uuid4().hex
+    target = Movie(title="boundary", genres=genre, release_date=date.max)
+    movie_db.add_all([target, Movie(title="boundary unknown", genres=genre)])
+    await movie_db.flush()
+    response = await fetch_movies(genre=genre, year_to=9999)
+    assert response.status_code == 200, response.text
+    assert [row["id"] for row in response.json()] == [target.id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wildcard", ["_", "%"])
+async def test_movie_genre_literal(fetch_movies, movie_db, wildcard):
+    prefix = uuid4().hex
+    genre = f"{prefix}{wildcard}end"
+    target = Movie(title="boundary", genres=f"A|{genre}|B")
+    movie_db.add_all([
+        target,
+        Movie(title="boundary near", genres=f"{prefix}Xend"),
+        Movie(title="boundary suffix", genres=f"extra{genre}"),
+    ])
+    await movie_db.flush()
+    response = await fetch_movies(genre=genre)
+    assert response.status_code == 200, response.text
+    assert [row["id"] for row in response.json()] == [target.id]
 
 
 async def _headers(client):
