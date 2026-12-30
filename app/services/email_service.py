@@ -42,7 +42,7 @@ async def send_email(to: str, subject: str, body: str) -> None:
     발송 실패를 별도로 처리할 필요가 없게 함
     """
     if not settings.SMTP_HOST:
-        logger.info(f"[이메일 발송 생략 - SMTP 미설정] to={to}, subject={subject}\n{body}")
+        logger.info("[이메일 발송 생략 - SMTP 미설정] to=%s, subject=%s", to, subject)
         return
 
     try:
