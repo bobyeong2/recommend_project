@@ -1,9 +1,8 @@
 from uuid import uuid4
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from tests.auth_client import auth_client
 
-from app.main import app
 
 
 @pytest.fixture
@@ -32,7 +31,7 @@ async def test_update_username_to_already_taken_name_returns_409(credentials):
         "password": "Test1234!",
     }
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         await _register_and_login(client, other_credentials)
         tokens = await _register_and_login(client, credentials)
         headers = {"Authorization": f"Bearer {tokens['access_token']}"}

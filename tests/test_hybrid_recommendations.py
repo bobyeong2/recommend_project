@@ -1,6 +1,5 @@
 import pytest
-from httpx import AsyncClient, ASGITransport
-from app.main import app
+from tests.auth_client import auth_client
 import time
 from sqlalchemy import select
 from app.core.database import engine, AsyncSessionLocal
@@ -23,10 +22,7 @@ async def _sample_movie_ids(count: int) -> list[int]:
 @pytest.mark.asyncio
 async def test_recommedation_strategy_popular():
     
-    async with AsyncClient(
-        transport=ASGITransport(app=app),
-        base_url="http://test"
-    ) as client:
+    async with auth_client() as client:
         
         register_response = await client.post(
             "api/v1/auth/register",
@@ -78,10 +74,7 @@ async def test_recommedation_strategy_popular():
             
 @pytest.mark.asyncio
 async def test_recommendation_strategy_content_based():
-    async with AsyncClient(
-        transport=ASGITransport(app=app),
-        base_url="http://test"
-    ) as client:
+    async with auth_client() as client:
         
         register_response = await client.post(
             "api/v1/auth/register",
@@ -131,10 +124,7 @@ async def test_recommendation_strategy_content_based():
 async def test_recommendation_strategy_hybrid():
     """평점 5개 이상 사용자 → 하이브리드 추천"""
     
-    async with AsyncClient(
-        transport=ASGITransport(app=app),
-        base_url="http://test"
-    ) as client:
+    async with auth_client() as client:
         
         # 회원가입
         register_response = await client.post(

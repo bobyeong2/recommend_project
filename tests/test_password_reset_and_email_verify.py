@@ -1,9 +1,8 @@
 from uuid import uuid4
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from tests.auth_client import auth_client
 
-from app.main import app
 
 
 async def _register_and_login(client, username, password="Test1234!"):
@@ -22,7 +21,7 @@ async def _register_and_login(client, username, password="Test1234!"):
 @pytest.mark.asyncio
 async def test_password_reset_request_is_indistinguishable_for_unknown_email():
     """이메일 존재 여부를 노출하면 안 되므로, 가입 여부와 무관하게 메시지가 같아야 함"""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         username = f"pwr{uuid4().hex[:10]}"
         await _register_and_login(client, username)
 
@@ -40,7 +39,7 @@ async def test_password_reset_request_is_indistinguishable_for_unknown_email():
 
 @pytest.mark.asyncio
 async def test_password_reset_full_flow():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         username = f"pwrflow{uuid4().hex[:10]}"
         email = f"{username}@test.com"
         await _register_and_login(client, username, password="OldPass123!")
@@ -85,7 +84,7 @@ async def test_password_reset_full_flow():
 
 @pytest.mark.asyncio
 async def test_password_reset_confirm_rejects_invalid_token():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         response = await client.post(
             "/api/v1/auth/password-reset/confirm",
             json={"token": "this-token-does-not-exist", "new_password": "NewPass456!"},
@@ -95,7 +94,7 @@ async def test_password_reset_confirm_rejects_invalid_token():
 
 @pytest.mark.asyncio
 async def test_password_reset_confirm_enforces_password_policy():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         response = await client.post(
             "/api/v1/auth/password-reset/confirm",
             json={"token": "irrelevant", "new_password": "short"},  # 정책 위반(특수문자/숫자 없음)
@@ -105,7 +104,7 @@ async def test_password_reset_confirm_enforces_password_policy():
 
 @pytest.mark.asyncio
 async def test_email_verification_full_flow():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         username = f"ever{uuid4().hex[:10]}"
         tokens = await _register_and_login(client, username)
         headers = {"Authorization": f"Bearer {tokens['access_token']}"}
@@ -137,14 +136,14 @@ async def test_email_verification_full_flow():
 
 @pytest.mark.asyncio
 async def test_email_verification_requires_auth():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         response = await client.post("/api/v1/auth/email-verify/request")
         assert response.status_code == 403
 
 
 @pytest.mark.asyncio
 async def test_email_verification_confirm_rejects_invalid_token():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         response = await client.post(
             "/api/v1/auth/email-verify/confirm", json={"token": "no-such-token"}
         )
@@ -174,7 +173,7 @@ async def test_password_reset_invalidates_existing_access_token():
     탈취된 토큰이 있었다고 가정해도, 비밀번호를 재설정하면 그 전에 발급된
     access token은 만료 시한(15분)과 무관하게 즉시 못 쓰게 돼야 함
     """
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         username = f"pwrtok{uuid4().hex[:10]}"
         email = f"{username}@test.com"
         old_tokens = await _register_and_login(client, username, password="OldPass123!")
@@ -193,25 +192,24 @@ async def test_password_reset_invalidates_existing_access_token():
 
 @pytest.mark.asyncio
 async def test_password_reset_invalidates_existing_refresh_token():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         username = f"pwrreftok{uuid4().hex[:10]}"
         email = f"{username}@test.com"
-        old_tokens = await _register_and_login(client, username, password="OldPass123!")
+        await _register_and_login(client, username, password="OldPass123!")
 
         await _reset_password_via_token(
             client, email, "NewPass456!", "fixed-token-" + uuid4().hex
         )
 
-        refresh_response = await client.post(
-            "/api/v1/auth/refresh", json={"refresh_token": old_tokens["refresh_token"]}
-        )
+        assert "__Secure-refresh" in client.cookies
+        refresh_response = await client.post("/api/v1/auth/refresh")
         assert refresh_response.status_code == 401
 
 
 @pytest.mark.asyncio
 async def test_new_tokens_after_reset_remain_valid():
     """재설정 이후 새로 로그인해서 받은 토큰은 당연히 정상 동작해야 함 (버전 체크가 과하게 막지 않는지 확인)"""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         username = f"pwrnewtok{uuid4().hex[:10]}"
         email = f"{username}@test.com"
         await _register_and_login(client, username, password="OldPass123!")
@@ -229,9 +227,7 @@ async def test_new_tokens_after_reset_remain_valid():
         me_response = await client.get("/api/v1/auth/me", headers=new_headers)
         assert me_response.status_code == 200
 
-        refresh_response = await client.post(
-            "/api/v1/auth/refresh", json={"refresh_token": new_login.json()["refresh_token"]}
-        )
+        refresh_response = await client.post("/api/v1/auth/refresh")
         assert refresh_response.status_code == 200
 
 
@@ -244,7 +240,7 @@ async def test_stale_reset_link_rejected_after_another_reset_already_happened():
     동안 독립적으로 유효해서, 공격자가 예전에 가로챈 링크로 비밀번호를 다시 바꿔버릴
     여지가 있었음
     """
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         username = f"stale{uuid4().hex[:10]}"
         email = f"{username}@test.com"
         await _register_and_login(client, username, password="OldPass123!")
@@ -293,7 +289,7 @@ async def test_password_reset_request_cooldown_prevents_repeated_dispatch():
     import secrets as _secrets
     from unittest.mock import patch
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         username = f"cooldown{uuid4().hex[:10]}"
         email = f"{username}@test.com"
         await _register_and_login(client, username)
