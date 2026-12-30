@@ -4,6 +4,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
+from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.main import app
 
@@ -45,7 +46,15 @@ async def test_invalid_login_json(client, case):
     elif case == "large-array":
         body = b'["' + b"x" * (2 * 1024 * 1024) + b'"]'
     response = await asyncio.wait_for(
-        client.post("/api/v1/auth/login", content=body, headers={"Content-Type": "application/json"}),
+        client.post(
+            "/api/v1/auth/login",
+            content=body,
+            headers={
+                "Content-Type": "application/json",
+                "X-CSRF-Guard": "1",
+                "Origin": settings.BACKEND_CORS_ORIGINS[0],
+            },
+        ),
         timeout=5,
     )
     assert response.status_code == 422
