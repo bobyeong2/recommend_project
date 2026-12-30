@@ -230,25 +230,19 @@ async def logout(
             detail="유효하지 않은 토큰입니다"
         )
 
-    if not await redis_client.blacklist_token(jti, payload["exp"]):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="로그아웃 처리에 실패했습니다. 잠시 후 다시 시도해주세요"
-        )
-
-    # Refresh token도 함께 받았다면 같이 무효화 (세션 완전 종료). Access token과
-    # 마찬가지로 무효화 실패를 성공으로 포장하지 않음 - 그렇지 않으면 사용자는
-    # 로그아웃됐다고 믿지만 탈취된 refresh token이 계속 유효한 상태가 됨.
+    tokens = [(jti, payload["exp"])]
     if logout_data.refresh_token:
         refresh_payload = decode_token(logout_data.refresh_token)
         refresh_jti = refresh_payload.get("jti") if refresh_payload else None
         if refresh_payload and refresh_payload.get("exp") and refresh_jti:
-            if not await redis_client.blacklist_token(refresh_jti, refresh_payload["exp"]):
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="로그아웃 처리에 실패했습니다. 잠시 후 다시 시도해주세요"
-                )
+            tokens.append((refresh_jti, refresh_payload["exp"]))
         else:
             logger.warning("로그아웃: 제공된 refresh_token이 유효하지 않아 무효화를 건너뜀")
+
+    if not await redis_client.blacklist_tokens(tokens):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="로그아웃 처리에 실패했습니다. 잠시 후 다시 시도해주세요"
+        )
 
     return {"message": "로그아웃 되었습니다"}

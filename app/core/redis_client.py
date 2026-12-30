@@ -1,6 +1,7 @@
 # app/core/redis_client.py
 
 from redis import asyncio as aioredis
+from redis.exceptions import RedisError
 from typing import Optional
 import json
 import logging
@@ -162,6 +163,25 @@ class RedisClient:
         except Exception as e :
             logger.error(f"캐시 무효화 오류: {e}")
             
+    async def blacklist_tokens(self, tokens: list[tuple[str, int]]) -> bool:
+        """
+        여러 토큰의 (jti, exp)를 하나의 Redis 트랜잭션으로 묶어 무효화함.
+
+        개별 요청 사이에 연결이 끊겨 access만 무효화되고 refresh가
+        남는 부분 성공을 방지함. 모든 등록이 성공하면 True를 반환함.
+        """
+        if not self.redis or not tokens:
+            return False
+        try:
+            async with self.redis.pipeline(transaction=True) as pipe:
+                for jti, exp in tokens:
+                    pipe.set(f"blacklist:jti:{jti}", "1", exat=exp)
+                results = await pipe.execute()
+                return all(results)
+        except RedisError:
+            logger.exception("토큰 일괄 무효화 실패")
+            return False
+
     async def blacklist_token(self, jti: str, exp: int) -> bool:
         """
         JWT 토큰 무효화 등록 (로그아웃 / 리프레시 로테이션)
