@@ -3,6 +3,75 @@
 Bob Movie Recommendation 프로젝트의 업데이트 내역입니다.
 ---
 
+## v2.6.0 (2026-12-30)
+
+영화 탐색(필터/검색/온보딩/비슷한 영화)과 계정 기능(비밀번호 재설정)을 확장하고,
+그 과정에서 실제 CI/배포 환경에서 드러난 문제들을 함께 해결함.
+
+### 🎬 TMDB 연동 및 트렌딩
+- TMDB API v3 연동 (trending/discover/reviews/search), 429 재시도, `TMDB_API_KEY` 미설정 시 명확한 에러 메시지
+- `GET /trending` - 신뢰도 기반 매칭으로 TMDB 결과를 우리 DB 영화와 연결, Redis 캐싱
+- `movie_external_ids`(외부 ID 매핑), `movie_reviews` 테이블 추가
+- 2021H1~2026H2 신작 수집 스크립트 - vote_count 필터 없이는 1주일 만에 저품질 데이터 1,033건이 유입되는 것을 확인해 필터 추가
+- **사이드이펙트**: 신작 15,159건이 장르/평점 이력 없이 추천 후보 풀에 섞이면서 콘텐츠 기반 추천 응답 시간이 0.5초 → 4초로 저하됨 → `movie_code`가 없는 신작은 개인화 추천 후보에서 제외 (트렌딩/찾아보기에서는 그대로 노출)
+- 평점을 전부 5점(10점 만점 기준 7점 미만)으로만 준 사용자는 콘텐츠 기반 추천이 0건으로 나오던 버그 수정
+
+### 🔍 영화 탐색: 필터 · 정렬 · 검색 개선
+- 장르/연도 필터 + `GET /movies/genres` 신규 엔드포인트 (Redis 캐싱)
+- 장르 필터를 `LIKE %genre%`에서 `|genre|` 패딩 매칭으로 변경해 다른 장르의 부분 문자열로 잘못 매칭되는 문제 방지
+- 연도 필터를 `YEAR(release_date)` 비교 대신 날짜 범위 비교로 변경 (추후 인덱스 추가 시에도 그대로 활용되도록)
+- 검색은 부분 일치를 유지하되, 검색어로 시작하는 제목을 우선 정렬하는 방식으로 절충
+- 정렬 기준이 동점일 때 페이지네이션 중 항목이 중복/누락될 수 있던 문제 수정 (`id`를 2차 정렬 기준으로 추가)
+
+### 🎯 콜드스타트 온보딩
+- `GET /movies/onboarding` - 장르별 인기 영화를 하나씩 뽑아 최대 12개 반환, 가입 직후 취향 평가 화면에서 사용 (건너뛰기 가능)
+- 결과가 모든 사용자에게 동일하고 자주 바뀌지 않아 Redis에 영화 id 목록만 캐싱
+- **사이드이펙트**: 장르당 상위 5개 중 안 겹치는 영화를 고르는 방식이라, 한 장르의 상위 5개가 전부 이미 다른 장르에서 뽑힌 경우 그 장르를 통째로 건너뛰는 엣지 케이스가 있었음 → SQL에서 직접 이미 뽑힌 id를 제외하고 조회하도록 수정
+
+### 🔐 비밀번호 재설정 · 이메일 인증
+- Redis 1회용 토큰 기반 (`SET NX EX` / `GET`+`DELETE`), 새 DB 테이블 없이 구현
+- `users.token_version` 추가 - 비밀번호 재설정 시 이 값을 올려서 그 이전에 발급된 모든 토큰(access/refresh)을 무효화
+- 수신자 이메일 기준 60초 쿨다운 추가 (여러 IP를 돌며 특정 메일함을 스팸으로 채우는 것 방지)
+- **사이드이펙트**: 가입된 이메일과 안 된 이메일의 응답 시간이 달라서 타이밍으로 가입 여부를 추측할 수 있었음 → 실제 토큰 생성/메일 발송을 `BackgroundTask`로 옮겨 응답이 항상 즉시 나가도록 수정
+
+### 💡 비슷한 영화 추천 · 관심없음
+- `GET /movies/{movie_id}/similar` - 장르 Jaccard 유사도 기반 추천
+- `/recommendations/not-interested` - 관심없음 등록/해제/목록, watchlist와 동일한 원자적 upsert 패턴
+- 관심없음으로 표시한 영화는 popular/content_based/hybrid 세 가지 추천 전략 전부에서 제외
+- **사이드이펙트**: 캐시 무효화가 Redis 장애로 실패하면, 이미 관심없음 처리한 영화가 최대 1시간 동안 계속 노출될 수 있었음 → 캐시 히트 시에도 관심없음 집합과 다시 대조해서 걸러내도록 방어 로직 추가
+
+### 📊 추천 참여도 측정
+- 추천이 노출될 때마다(캐시 히트 포함) 기록 → 평점 등록 시 그 기록이 있으면 전환으로 집계, 동시에 소비(삭제)
+- `recommendation_impressions_total`, `recommendation_conversions_total`(전략별), `embedding_fallback_total` 메트릭 추가
+- `GET /recommendations/embedding-coverage`(관리자 전용) - 하이브리드 자격자 중 실제 NCF 임베딩 보유 비율
+- **사이드이펙트**: 유저당 해시 하나에 노출 기록을 전부 담고 조회마다 해시 전체 TTL을 갱신하는 방식이었는데, 활성 사용자는 기록이 카탈로그 전체로 불어날 수 있고 몇 달 전에 본 영화도 최근 호출만 있으면 "최근 노출"로 계속 갱신되는 문제가 있었음 → (사용자, 영화) 쌍마다 독립된 키+TTL로 변경
+- 관리자가 다른 사용자의 추천을 조회하면 그 사용자가 본 적도 없는데 노출로 기록되던 문제 수정
+
+### ⚡ 추천 성능 개선
+- 응답 시간을 구간별로 실측한 결과, 전체 지연의 약 90%가 하이브리드 추천 경로의 DB 조회 2단계(후보 2만여 건을 전부 가져온 뒤 Python에서 평가한 영화를 제외하고, 그 2만여 건을 다시 `IN` 절로 재조회)에 몰려 있었고 NCF 추론 자체는 이미 1ms 미만이었음
+- 사용자가 평가/관심없음 처리한 영화 수는 항상 적다는 점을 이용해, `movies`와 `movie_stats`를 LEFT JOIN하면서 평가/관심없음 영화만 `NOT IN`으로 제외하는 단일 쿼리로 통합
+- 모든 전략에서 공통으로 쓰이던 "영화 데이터 존재 여부" 체크도 전체 행을 긁어오는 대신 `LIMIT 1` 존재 확인으로 변경
+- **결과**: 실측 기준 하이브리드 추천 응답 시간 중앙값 225ms → 79ms (약 65% 감소)
+
+### 🛠 CI 및 마이그레이션 안정성
+- 추천 전략 표시가 실제 적용된 전략과 다르게 보이던 문제, 토큰 재발급 레이스 컨디션, 로그아웃 시 revoke 누락 등 핵심 버그 수정
+- 테스트 DB 초기화 스크립트가 손으로 작성한 `CREATE TABLE` 구문이라 실제 Alembic 마이그레이션과 점점 어긋나 있었음 (예: `movie_code` 타입 불일치, 신규 테이블 누락) → 테스트 DB 초기화를 `alembic upgrade heads` 기반으로 재작성해 항상 실제 스키마와 일치하도록 변경
+- 찜(위시리스트) 기능을 추가했다가 되돌리는 과정에서, 이미 다른 기능이 그 위에 만들어 둔 마이그레이션 병합 리비전이 삭제된 파일을 계속 참조하게 되어 `alembic` 명령 자체가 크래시하며 모든 브랜치의 CI를 막고 있었음 → 참조를 삭제되지 않은 리비전으로 다시 연결해 수정
+
+**신규 파일:**
+- `app/api/v1/endpoints/trending.py`, `app/api/v1/endpoints/not_interested.py`
+- `app/models/movie_external_id.py`, `app/models/movie_review.py`, `app/models/not_interested.py`
+- `app/genres.py`, `app/services/email_service.py`
+- `app/scripts/benchmark_recommendations.py`
+- `tests/test_onboarding.py`, `tests/test_engagement_metrics.py`, `tests/test_password_reset_and_email_verify.py`, `tests/test_movie_discovery.py`
+
+**변경된 파일:**
+- `app/api/v1/endpoints/movies.py`, `app/api/v1/endpoints/recommendations.py`, `app/api/v1/endpoints/ratings.py`, `app/api/v1/api.py`
+- `app/api/dependencies.py`, `app/core/config.py`, `app/core/metrics.py`, `app/core/redis_client.py`
+- `app/models/user.py`, `app/schemas/user.py`, `app/ml/inference/predictor.py`
+- `app/scripts/init_test_db.py`
+- `alembic/env.py` 및 다수의 마이그레이션 파일
+
 ## v2.5.0 (2026-12-29)
 
 코드 리뷰 보고서의 "개선하면 좋은 항목" 10개를 8개 작업 단위로 나누어 처리. Claude와 Codex(MCP 연동)가
