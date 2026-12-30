@@ -2,12 +2,11 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from tests.auth_client import auth_client
 from sqlalchemy import inspect, text
 
 from app.api.v1.endpoints import ratings
 from app.core.database import engine
-from app.main import app
 from app.services.movie_stats_updater import update_movie_stats
 
 
@@ -59,7 +58,7 @@ async def test_rating_mutations_refresh_stats(stats_case, monkeypatch):
             assert tuple(result.one()) == (average, count)
 
     credentials = {"email": f"{username}@test.com", "password": "Test1234!"}
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         response = await client.post(
             "/api/v1/auth/register", json={**credentials, "username": username}
         )

@@ -1,10 +1,9 @@
 from uuid import uuid4
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from tests.auth_client import auth_client
 
 from app.core.config import settings
-from app.main import app
 
 
 @pytest.mark.asyncio
@@ -22,7 +21,7 @@ async def test_login_rate_limit_returns_429_after_threshold(monkeypatch):
     fake_ip = f"203.0.113.{uuid4().int % 250 + 1}"
     headers = {"x-forwarded-for": fake_ip}
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         register_response = await client.post("/api/v1/auth/register", json=credentials, headers=headers)
         assert register_response.status_code == 201, register_response.text
 
@@ -42,7 +41,7 @@ async def test_login_rate_limit_returns_429_after_threshold(monkeypatch):
 async def test_recommendations_rate_limit_triggers_per_user(monkeypatch):
     monkeypatch.setattr(settings, "TESTING", False)
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         username = f"ratelimitrec{uuid4().hex[:10]}"
         credentials = {"email": f"{username}@test.com", "username": username, "password": "Test1234!"}
         await client.post("/api/v1/auth/register", json=credentials)
