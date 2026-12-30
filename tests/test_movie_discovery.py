@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from httpx import ASGITransport, AsyncClient
+from tests.auth_client import auth_client
 from sqlalchemy import select
 
 from app.core.database import AsyncSessionLocal, get_db
@@ -39,7 +39,7 @@ BASE = "/api/v1/recommendations/not-interested"
 
 @pytest_asyncio.fixture
 async def client():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as session:
+    async with auth_client() as session:
         yield session
 
 

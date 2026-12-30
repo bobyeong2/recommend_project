@@ -1,5 +1,6 @@
 # app/core/redis_client.py
 
+import asyncio
 from redis import asyncio as aioredis
 from redis.exceptions import RedisError
 from typing import Optional
@@ -26,29 +27,36 @@ class RedisClient:
     def __init__(self):
         self.redis: Optional[aioredis.Redis] = None
         
-    async def connect(self, redis_url: str = "redis://localhost:6379/0"):
-        """
-        Redis 연결
-        """
-        try :
-            self.redis = await aioredis.from_url(
-                redis_url,
-                encoding="utf-8",
-                decode_responses = True
-            )
-            # 연결 테스트
-            await self.redis.ping()
-            logger.info("Redis 연결 성공")
-        except Exception as e :
-            logger.error(" Redis 연결 실패")
-            self.redis = None
-            
+    async def connect(self, redis_url: str = "redis://localhost:6379/0") -> bool:
+        # Keep the pool even if startup probes fail. redis-py reconnects on
+        # subsequent commands, including readiness probes.
+        self.redis = aioredis.from_url(
+            redis_url, encoding="utf-8", decode_responses=True,
+            socket_connect_timeout=2, socket_timeout=2,
+        )
+        for attempt in range(5):
+            if await self.is_connected():
+                return True
+            if attempt < 4:
+                await asyncio.sleep(min(0.25 * 2**attempt, 1.0))
+        return False
+
+    async def is_connected(self) -> bool:
+        if self.redis is None:
+            return False
+        try:
+            return bool(await self.redis.ping())
+        except (RedisError, OSError) as exc:
+            logger.warning("Redis ping failed: %s", exc)
+            return False
+
     async def disconnect(self):
         """
         Redis 연결 종료
         """
         if self.redis:
             await self.redis.aclose()
+            self.redis = None
             logger.info("Redis 연결 종료")
         
     def _recommendation_cache_key(

@@ -10,6 +10,7 @@ from app.core.config import settings
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 # JWT 설정
+AUTH_VERSION = 1
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 15
 REFRESH_TOKEN_EXPIRE_DAYS = 7
@@ -36,7 +37,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
 
     # jti: 토큰 고유 ID. 같은 사용자가 같은 초에 여러 토큰을 발급받아도 서로 다른
     # 토큰 문자열이 되도록 보장하며, 블랙리스트/로테이션을 원문 토큰이 아닌 jti로 처리할 수 있게 함.
-    to_encode.update({"exp": expire, "type": "access", "jti": uuid4().hex})
+    to_encode.update({"auth_version": AUTH_VERSION, "exp": expire, "type": "access", "jti": uuid4().hex})
     encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=ALGORITHM)
 
     return encoded_jwt
@@ -47,7 +48,7 @@ def create_refresh_token(data: dict) -> str:
     to_encode = data.copy()
     expire = datetime.utcnow() + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
 
-    to_encode.update({"exp": expire, "type": "refresh", "jti": uuid4().hex})
+    to_encode.update({"auth_version": AUTH_VERSION, "exp": expire, "type": "refresh", "jti": uuid4().hex})
     encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=ALGORITHM)
 
     return encoded_jwt
@@ -57,6 +58,9 @@ def decode_token(token: str) -> Optional[dict]:
     """토큰 디코딩"""
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[ALGORITHM])
+        version = payload.get("auth_version")
+        if type(version) is not int or version != AUTH_VERSION:
+            return None
         return payload
     except JWTError:
         return None

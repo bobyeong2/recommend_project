@@ -1,12 +1,11 @@
 from uuid import uuid4
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from tests.auth_client import auth_client
 from sqlalchemy import select, update
 
 from app.core.database import AsyncSessionLocal
 from app.core.metrics import metrics
-from app.main import app
 from app.models.user import User
 
 
@@ -31,7 +30,7 @@ def _counter_value(counter, **labels):
 
 @pytest.mark.asyncio
 async def test_embedding_coverage_requires_admin():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         tokens = await _register_and_login(client, f"covreq{uuid4().hex[:10]}")
         response = await client.get(
             "/api/v1/recommendations/embedding-coverage",
@@ -42,7 +41,7 @@ async def test_embedding_coverage_requires_admin():
 
 @pytest.mark.asyncio
 async def test_embedding_coverage_returns_shape_for_admin():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         username = f"covadm{uuid4().hex[:10]}"
         tokens = await _register_and_login(client, username)
 
@@ -63,7 +62,7 @@ async def test_embedding_coverage_returns_shape_for_admin():
 
 @pytest.mark.asyncio
 async def test_rating_a_shown_recommendation_counts_as_conversion():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         tokens = await _register_and_login(client, f"conv{uuid4().hex[:10]}")
         headers = {"Authorization": f"Bearer {tokens['access_token']}"}
 
@@ -86,7 +85,7 @@ async def test_rating_a_shown_recommendation_counts_as_conversion():
 
 @pytest.mark.asyncio
 async def test_rating_an_unrecommended_movie_does_not_count_as_conversion():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         tokens = await _register_and_login(client, f"noconv{uuid4().hex[:10]}")
         headers = {"Authorization": f"Bearer {tokens['access_token']}"}
 
@@ -112,7 +111,7 @@ async def test_rating_an_unrecommended_movie_does_not_count_as_conversion():
 
 @pytest.mark.asyncio
 async def test_delete_then_recreate_does_not_double_count_conversion():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         tokens = await _register_and_login(client, f"dupconv{uuid4().hex[:10]}")
         headers = {"Authorization": f"Bearer {tokens['access_token']}"}
 
@@ -141,7 +140,7 @@ async def test_delete_then_recreate_does_not_double_count_conversion():
 
 @pytest.mark.asyncio
 async def test_admin_viewing_another_users_recommendations_does_not_record_impression():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         target_username = f"tgt{uuid4().hex[:10]}"
         target_tokens = await _register_and_login(client, target_username)
         target_me = await client.get(

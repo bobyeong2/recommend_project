@@ -2,7 +2,10 @@ import logging
 import secrets
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, HTTPException, Request, Response, status
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -24,9 +27,7 @@ from app.models.user import User
 from app.schemas.user import (
     UserCreate,
     UserLogin,
-    LogoutRequest,
     Token,
-    TokenRefresh,
     UserResponse,
     PasswordResetRequest,
     PasswordResetConfirm,
@@ -39,6 +40,59 @@ logger = logging.getLogger(__name__)
 SESSION_TTL_SECONDS = REFRESH_TOKEN_EXPIRE_DAYS * 86400 + 60
 
 router = APIRouter()
+
+REFRESH_COOKIE = "__Secure-refresh"
+COOKIE_OPTIONS = {
+    "path": "/api/v1/auth",
+    "secure": True,
+    "httponly": True,
+    "samesite": "Strict",
+}
+
+
+def _token_response(response: Response, access_token: str, refresh_token: str) -> Token:
+    response.set_cookie(
+        REFRESH_COOKIE, refresh_token, max_age=REFRESH_TOKEN_EXPIRE_DAYS * 86400, **COOKIE_OPTIONS
+    )
+    return Token(access_token=access_token)
+
+
+def _clear_refresh_cookie(response: Response) -> None:
+    response.set_cookie(
+        REFRESH_COOKIE, "", max_age=0, expires="Thu, 01 Jan 1970 00:00:00 GMT", **COOKIE_OPTIONS
+    )
+
+
+class CookieAuthRoute(APIRoute):
+    """Check browser headers before body parsing, rate limits or authentication."""
+
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+
+        async def guarded(request: Request) -> Response:
+            try:
+                origins = request.headers.getlist("origin")
+                if (
+                    request.headers.getlist("x-csrf-guard") != ["1"]
+                    or len(origins) != 1
+                    or origins[0] not in settings.BACKEND_CORS_ORIGINS
+                ):
+                    raise HTTPException(status_code=403, detail="CSRF check failed")
+                response = await handle(request)
+            except HTTPException as exc:
+                response = await http_exception_handler(request, exc)
+                if self.endpoint is refresh_token and exc.status_code == 401:
+                    _clear_refresh_cookie(response)
+            except RequestValidationError as exc:
+                response = await request_validation_exception_handler(request, exc)
+
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        return guarded
+
+
+cookie_router = APIRouter(route_class=CookieAuthRoute)
 
 PASSWORD_RESET_TTL_SECONDS = 30 * 60  # 30분
 EMAIL_VERIFY_TTL_SECONDS = 24 * 60 * 60  # 24시간
@@ -98,12 +152,13 @@ async def register(
     return new_user
 
 
-@router.post(
+@cookie_router.post(
     "/login",
     response_model=Token,
     dependencies=[Depends(rate_limit_by_ip("login", limit=10, window_seconds=60))],
 )
 async def login(
+    response: Response,
     user_data: UserLogin,
     db: AsyncSession = Depends(get_db)
 ):
@@ -151,19 +206,17 @@ async def login(
     if not await redis_client.start_session(session_key(user.id, sid), SESSION_TTL_SECONDS):
         raise HTTPException(status_code=503, detail="Session creation failed")
 
-    return Token(
-        access_token=access_token,
-        refresh_token=refresh_token
-    )
+    return _token_response(response, access_token, refresh_token)
 
 
-@router.post(
+@cookie_router.post(
     "/refresh",
     response_model=Token,
     dependencies=[Depends(rate_limit_by_ip("refresh", limit=20, window_seconds=60))],
 )
 async def refresh_token(
-    token_data: TokenRefresh,
+    response: Response,
+    cookie: str | None = Cookie(None, alias=REFRESH_COOKIE),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -172,7 +225,7 @@ async def refresh_token(
     - Refresh Token으로 새 Access Token 발급
     """
     
-    payload = decode_token(token_data.refresh_token)
+    payload = decode_token(cookie) if cookie else None
 
     if payload is None or payload.get("type") != "refresh":
         raise HTTPException(
@@ -231,10 +284,7 @@ async def refresh_token(
     refresh_token = create_refresh_token(data=claims)
     await require_session(user.id, sid, SESSION_TTL_SECONDS)
 
-    return Token(
-        access_token=access_token,
-        refresh_token=refresh_token
-    )
+    return _token_response(response, access_token, refresh_token)
 
 
 @router.get("/me", response_model=UserResponse)
@@ -245,9 +295,10 @@ async def get_me(
     return current_user
 
 
-@router.post("/logout")
+@cookie_router.post("/logout")
 async def logout(
-    logout_data: LogoutRequest = LogoutRequest(),
+    response: Response,
+    cookie: str | None = Cookie(None, alias=REFRESH_COOKIE),
     current_user: User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials = Depends(security)
 ):
@@ -266,8 +317,8 @@ async def logout(
         )
 
     tokens = [(jti, payload["exp"])]
-    if logout_data.refresh_token:
-        refresh_payload = decode_token(logout_data.refresh_token)
+    if cookie:
+        refresh_payload = decode_token(cookie)
         refresh_jti = refresh_payload.get("jti") if refresh_payload else None
         if (
             refresh_payload
@@ -289,8 +340,11 @@ async def logout(
             detail="로그아웃 처리에 실패했습니다. 잠시 후 다시 시도해주세요"
         )
 
+    _clear_refresh_cookie(response)
     return {"message": "로그아웃 되었습니다"}
 
+
+router.include_router(cookie_router)
 
 PASSWORD_RESET_COOLDOWN_SECONDS = 60
 EMAIL_VERIFY_COOLDOWN_SECONDS = 60

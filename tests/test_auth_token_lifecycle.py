@@ -1,15 +1,44 @@
 import asyncio
 from unittest.mock import AsyncMock
+from http.cookies import SimpleCookie
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from jose import jwt
+from app.core.config import settings
 
 from redis.exceptions import RedisError
 
 from app.core.redis_client import redis_client
-from app.core.security import create_access_token, create_refresh_token, decode_token
-from app.main import app
+from app.core.security import (
+    ALGORITHM, AUTH_VERSION, REFRESH_TOKEN_EXPIRE_DAYS,
+    create_access_token, create_refresh_token, decode_token,
+)
+from tests.auth_client import auth_client
+
+COOKIE = "__Secure-refresh"
+
+
+def _assert_cookie(response, deleted=False):
+    assert response.headers["cache-control"] == "no-store"
+    cookie = SimpleCookie(response.headers["set-cookie"])[COOKIE]
+    assert cookie["secure"] and cookie["httponly"]
+    assert cookie["samesite"].lower() == "strict"
+    assert cookie["path"] == "/api/v1/auth" and not cookie["domain"]
+    if deleted:
+        assert cookie["max-age"] == "0" and not cookie.value
+        assert cookie["expires"] == "Thu, 01 Jan 1970 00:00:00 GMT"
+    else:
+        assert int(cookie["max-age"]) == REFRESH_TOKEN_EXPIRE_DAYS * 86400
+        assert decode_token(cookie.value)["auth_version"] == AUTH_VERSION
+        assert set(response.json()) == {"access_token", "token_type"}
+        assert response.json()["token_type"] == "bearer"
+
+
+def _pair(response):
+    _assert_cookie(response)
+    return {**response.json(), "refresh_token": response.cookies[COOKIE]}
 
 
 @pytest.fixture
@@ -27,7 +56,7 @@ async def _register_and_login(client, credentials):
         json={"email": credentials["email"], "password": credentials["password"]},
     )
     assert login_response.status_code == 200, login_response.text
-    return login_response.json()
+    return _pair(login_response)
 
 
 def _headers(tokens):
@@ -35,7 +64,9 @@ def _headers(tokens):
 
 
 async def _refresh(client, token):
-    return await client.post("/api/v1/auth/refresh", json={"refresh_token": token})
+    client.cookies.clear()
+    client.cookies.set(COOKIE, token, domain="test.example", path="/api/v1/auth")
+    return await client.post("/api/v1/auth/refresh")
 
 
 @pytest.mark.asyncio
@@ -54,28 +85,28 @@ async def test_concurrent_refresh_claims_token_once(credentials):
 
 @pytest.mark.asyncio
 async def test_refresh_token_cannot_be_reused(credentials):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         tokens = await _register_and_login(client, credentials)
         old_refresh = tokens["refresh_token"]
 
         # 첫 refresh는 성공해야 함
-        first = await client.post("/api/v1/auth/refresh", json={"refresh_token": old_refresh})
+        first = await client.post("/api/v1/auth/refresh")
         assert first.status_code == 200, first.text
-        new_tokens = first.json()
+        new_tokens = _pair(first)
         assert new_tokens["refresh_token"] != old_refresh
 
         # 같은 refresh_token 재사용(replay) 시도는 거부되어야 함
-        replay = await client.post("/api/v1/auth/refresh", json={"refresh_token": old_refresh})
+        replay = await _refresh(client, old_refresh)
         assert replay.status_code == 401, replay.text
 
         # 새로 발급받은 refresh_token은 정상적으로 다시 사용 가능해야 함
-        second = await client.post("/api/v1/auth/refresh", json={"refresh_token": new_tokens["refresh_token"]})
+        second = await _refresh(client, new_tokens["refresh_token"])
         assert second.status_code == 200, second.text
 
 
 @pytest.mark.asyncio
 async def test_logout_revokes_access_token(credentials):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         tokens = await _register_and_login(client, credentials)
         access_token = tokens["access_token"]
         headers = {"Authorization": f"Bearer {access_token}"}
@@ -84,6 +115,7 @@ async def test_logout_revokes_access_token(credentials):
         me_before = await client.get("/api/v1/auth/me", headers=headers)
         assert me_before.status_code == 200, me_before.text
 
+        client.cookies.clear()
         logout_response = await client.post("/api/v1/auth/logout", headers=headers)
         assert logout_response.status_code == 200, logout_response.text
 
@@ -98,51 +130,50 @@ async def test_logout_revokes_access_token(credentials):
 
 @pytest.mark.asyncio
 async def test_logout_also_revokes_provided_refresh_token(credentials):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         tokens = await _register_and_login(client, credentials)
         headers = {"Authorization": f"Bearer {tokens['access_token']}"}
 
         logout_response = await client.post(
             "/api/v1/auth/logout",
             headers=headers,
-            json={"refresh_token": tokens["refresh_token"]},
         )
         assert logout_response.status_code == 200, logout_response.text
 
-        refresh_attempt = await client.post(
-            "/api/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]}
-        )
+        _assert_cookie(logout_response, deleted=True)
+        assert COOKIE not in client.cookies
+        assert await redis_client.is_token_blacklisted(decode_token(tokens["refresh_token"])["jti"])
+        refresh_attempt = await _refresh(client, tokens["refresh_token"])
         assert refresh_attempt.status_code == 401, refresh_attempt.text
 
 
 @pytest.mark.asyncio
 async def test_logout_can_retry_after_batch_failure(credentials, monkeypatch):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         tokens = await _register_and_login(client, credentials)
         headers = {"Authorization": f"Bearer {tokens['access_token']}"}
-        body = {"refresh_token": tokens["refresh_token"]}
 
         with monkeypatch.context() as patch:
             blacklist = AsyncMock(return_value=False)
             patch.setattr(redis_client, "blacklist_tokens", blacklist)
-            failed = await client.post("/api/v1/auth/logout", headers=headers, json=body)
+            failed = await client.post("/api/v1/auth/logout", headers=headers)
             assert failed.status_code == 503, failed.text
             blacklist.assert_awaited_once()
             assert len(blacklist.await_args.args[0]) == 2
 
-        retry = await client.post("/api/v1/auth/logout", headers=headers, json=body)
+        retry = await client.post("/api/v1/auth/logout", headers=headers)
         assert retry.status_code == 200, retry.text
 
         me = await client.get("/api/v1/auth/me", headers=headers)
         assert me.status_code == 401, me.text
-        refresh = await client.post("/api/v1/auth/refresh", json=body)
+        refresh = await _refresh(client, tokens["refresh_token"])
         assert refresh.status_code == 401, refresh.text
 
 
 @pytest.mark.asyncio
 async def test_two_logins_produce_distinct_tokens(credentials):
     """jti가 없으면 같은 초(second)에 발급된 토큰이 동일한 문자열이 될 수 있었음."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         register_response = await client.post("/api/v1/auth/register", json=credentials)
         assert register_response.status_code == 201, register_response.text
 
@@ -150,11 +181,11 @@ async def test_two_logins_produce_distinct_tokens(credentials):
         first = await client.post("/api/v1/auth/login", json=login_payload)
         second = await client.post("/api/v1/auth/login", json=login_payload)
         assert first.json()["access_token"] != second.json()["access_token"]
-        assert first.json()["refresh_token"] != second.json()["refresh_token"]
-        a, b = first.json(), second.json()
+        assert first.cookies[COOKIE] != second.cookies[COOKIE]
+        a, b = _pair(first), _pair(second)
         assert decode_token(a["access_token"])["sid"] != decode_token(b["access_token"])["sid"]
         logout = await client.post(
-            "/api/v1/auth/logout", headers=_headers(a), json={"refresh_token": b["refresh_token"]}
+            "/api/v1/auth/logout", headers=_headers(a)
         )
         assert logout.status_code == 200
         assert (await _refresh(client, a["refresh_token"])).status_code == 401
@@ -164,7 +195,7 @@ async def test_two_logins_produce_distinct_tokens(credentials):
 
 @pytest.mark.asyncio
 async def test_ready_endpoint_reports_ok():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         response = await client.get("/ready")
         assert response.status_code == 200, response.text
         body = response.json()
@@ -174,11 +205,11 @@ async def test_ready_endpoint_reports_ok():
 
 @pytest.mark.asyncio
 async def test_logout_revokes_rotated_pair(credentials):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         original = await _register_and_login(client, credentials)
         response = await _refresh(client, original["refresh_token"])
         assert response.status_code == 200
-        rotated = response.json()
+        rotated = _pair(response)
         sid = decode_token(original["access_token"])["sid"]
         for pair in (original, rotated):
             for name in ("access_token", "refresh_token"):
@@ -192,7 +223,7 @@ async def test_logout_revokes_rotated_pair(credentials):
 
 @pytest.mark.asyncio
 async def test_logout_during_rotation(credentials, monkeypatch):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         tokens = await _register_and_login(client, credentials)
         claim = redis_client.claim_jti_once
 
@@ -210,7 +241,7 @@ async def test_logout_during_rotation(credentials, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_invalid_session_claims(credentials):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         tokens = await _register_and_login(client, credentials)
         payload = decode_token(tokens["access_token"])
         for extra in ({}, {"sid": "bad"}, {"sid": 123}):
@@ -222,7 +253,7 @@ async def test_invalid_session_claims(credentials):
 
 @pytest.mark.asyncio
 async def test_session_redis_failure(credentials, monkeypatch):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         tokens = await _register_and_login(client, credentials)
         exists = redis_client.redis.exists
 
@@ -256,3 +287,75 @@ async def test_session_ttl_only_extends():
         assert 60 < await redis_client.redis.ttl(key) <= 120
     finally:
         await redis_client.redis.delete(key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["login", "refresh", "logout"])
+@pytest.mark.parametrize("header,value", [
+    ("X-CSRF-Guard", None), ("X-CSRF-Guard", "0"),
+    ("Origin", None), ("Origin", "https://untrusted.example"),
+])
+async def test_csrf_guard(endpoint, header, value):
+    async with auth_client() as client:
+        if value is None:
+            del client.headers[header]
+        else:
+            client.headers[header] = value
+        response = await client.post(f"/api/v1/auth/{endpoint}")
+        assert response.status_code == 403
+        assert response.json()["detail"] == "CSRF check failed"
+        assert "set-cookie" not in response.headers
+        assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_preflight_and_missing_cookie():
+    async with auth_client() as client:
+        del client.headers["X-CSRF-Guard"]
+        response = await client.options("/api/v1/auth/refresh", headers={
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "X-CSRF-Guard, Authorization, Content-Type",
+        })
+        assert response.status_code == 200
+        assert response.headers["access-control-allow-origin"] == client.headers["Origin"]
+        client.headers["X-CSRF-Guard"] = "1"
+        response = await client.post("/api/v1/auth/refresh")
+        assert response.status_code == 401
+        _assert_cookie(response, deleted=True)
+        assert (await _refresh(client, "invalid")).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_auth_version_cutover(credentials):
+    async with auth_client() as client:
+        pair = await _register_and_login(client, credentials)
+        for version in (None, AUTH_VERSION - 1):
+            for name, token in pair.items():
+                if name == "token_type":
+                    continue
+                claims = decode_token(token)
+                if version is None:
+                    del claims["auth_version"]
+                else:
+                    claims["auth_version"] = version
+                stale = jwt.encode(claims, settings.SECRET_KEY, algorithm=ALGORITHM)
+                if name == "access_token":
+                    response = await client.get("/api/v1/auth/me", headers=_headers({name: stale}))
+                else:
+                    response = await _refresh(client, stale)
+                    _assert_cookie(response, deleted=True)
+                assert response.status_code == 401
+        assert (await _refresh(client, pair["refresh_token"])).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_request_logs_omit_cookie_headers(credentials):
+    async with auth_client() as client:
+        pair = await _register_and_login(client, credentials)
+        with patch("app.middleware.request_logging.logger") as logger:
+            response = await client.post("/api/v1/auth/refresh")
+            assert response.status_code == 200
+            assert logger.info.called or logger.warning.called
+            logs = repr(logger.mock_calls)
+            assert pair["refresh_token"] not in logs
+            assert response.cookies[COOKIE] not in logs

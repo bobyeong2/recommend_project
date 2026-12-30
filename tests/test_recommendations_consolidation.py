@@ -1,11 +1,10 @@
 from uuid import uuid4
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from tests.auth_client import auth_client
 from sqlalchemy import text
 
 from app.core.database import engine
-from app.main import app
 
 
 async def _register_and_login(client, username):
@@ -23,7 +22,7 @@ async def _register_and_login(client, username):
 
 @pytest.mark.asyncio
 async def test_non_admin_cannot_view_other_users_recommendations():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         tokens_a = await _register_and_login(client, f"usera{uuid4().hex[:10]}")
         username_b = f"userb{uuid4().hex[:10]}"
         tokens_b = await _register_and_login(client, username_b)
@@ -44,7 +43,7 @@ async def test_non_admin_cannot_view_other_users_recommendations():
 
 @pytest.mark.asyncio
 async def test_admin_can_view_and_results_match_self_service():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with auth_client() as client:
         username = f"selfsvc{uuid4().hex[:10]}"
         tokens = await _register_and_login(client, username)
         headers = {"Authorization": f"Bearer {tokens['access_token']}"}

@@ -38,11 +38,13 @@ async def lifespan(app: FastAPI):
     # Redis 연결
     logger.info("Redis 연결 중...")
     try:
-        await redis_client.connect(settings.REDIS_URL)
-        logger.info("Redis connected")
-    except Exception as e:
-        logger.warning(f"Redis connection failed: {e} (service will run without cache)")
-        
+        if await redis_client.connect(settings.REDIS_URL):
+            logger.info("Redis connected")
+        else:
+            logger.warning("Redis unavailable, readiness will retry")
+    except Exception:
+        logger.exception("Redis initialization failed")
+
     logger.info("=" * 70)
     logger.info(" 서비스 준비 완료!")
     logger.info("=" * 70)
@@ -126,22 +128,16 @@ async def readiness_check():
         logger.exception("readiness check: database 연결 실패")
         checks["database"] = "error"
 
-    if redis_client.redis is not None:
-        try:
-            await redis_client.redis.ping()
-            checks["redis"] = "ok"
-        except Exception as e:
-            logger.exception("readiness check: redis 연결 실패")
-            checks["redis"] = "error"
-    else:
-        # Redis는 캐시 전용으로 설계되어 있어 미연결 상태도 "저하된 상태"로 취급,
-        # 서비스 자체를 unready로 만들지는 않음 (app/core/redis_client.py 참고)
-        checks["redis"] = "disconnected (degraded, non-blocking)"
+    checks["redis"] = "ok" if await redis_client.is_connected() else "error"
 
     recommender = MovieRecommender()
     checks["model"] = "loaded" if (recommender._skip_model or hasattr(recommender, "model")) else "not loaded"
 
-    required_ok = checks["database"] == "ok" and checks["model"] == "loaded"
+    required_ok = (
+        checks["database"] == "ok"
+        and checks["redis"] == "ok"
+        and checks["model"] == "loaded"
+    )
 
     status_code = 200 if required_ok else 503
     return JSONResponse(
