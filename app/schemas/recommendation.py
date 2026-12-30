@@ -17,7 +17,8 @@ class RecommendationItem(BaseModel):
     movie_id: int
     title: str
     predicted_rating: float
-    reason: Optional[str] = Field(None, description="추천 이유")
+    reason: Optional[str] = Field(None, description="추천 이유 (사람이 읽을 문장)")
+    strategy: Optional[str] = Field(None, description="추천 전략 식별자 (popular/content_based/hybrid)")
     genres: Optional[str] = Field(None, description="장르")
 class RecommendationResponse(BaseModel):
     user_id: int
