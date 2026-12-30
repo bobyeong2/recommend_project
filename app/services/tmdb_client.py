@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 class TMDBClient:
     BASE_URL = "https://api.themoviedb.org/3"
     MAX_RETRIES = 3
+    MAX_RETRY_DELAY_SECONDS = 10.0
 
     def __init__(self):
         self.api_key = settings.TMDB_API_KEY.strip()
@@ -40,10 +41,14 @@ class TMDBClient:
                         delay = 2.0
                     if not math.isfinite(delay) or delay < 0:
                         delay = 2.0
+                    if delay > self.MAX_RETRY_DELAY_SECONDS:
+                        response.raise_for_status()
                     logger.warning("TMDB 429 %s, %s초 후 재시도 (%d/3)", path, delay, attempt + 1)
                     await asyncio.sleep(delay)
         except httpx.HTTPStatusError as exc:
-            logger.error("TMDB GET %s 실패 (HTTP %d)", path, exc.response.status_code)
+            logger.error(
+                "TMDB GET %s 실패 (%s, HTTP %d)", path, type(exc).__name__, exc.response.status_code
+            )
             raise
         except (httpx.RequestError, ValueError) as exc:
             logger.error("TMDB GET %s 실패 (%s)", path, type(exc).__name__)

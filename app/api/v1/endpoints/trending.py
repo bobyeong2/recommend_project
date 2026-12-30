@@ -1,6 +1,7 @@
 import json
 import logging
 
+import httpx
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import select
 
@@ -47,7 +48,8 @@ async def get_trending(
         # TMDB_API_KEY 미설정
         raise HTTPException(status_code=503, detail=str(e))
     except Exception as e:
-        logger.error(f"TMDB trending 조회 실패: {e}")
+        status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
+        logger.error("TMDB trending 조회 실패 (%s, status=%s)", type(e).__name__, status)
         raise HTTPException(status_code=502, detail="TMDB 트렌딩 조회에 실패했습니다")
 
     tmdb_ids = [item["id"] for item in raw_items if item.get("id") is not None]
