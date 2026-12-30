@@ -104,11 +104,16 @@ curl http://localhost:8000/ready    # DB/Redis 연결 + 모델 로드까지 확�
 
 ### API 엔드포인트
 ```
-인증:     POST /api/v1/auth/register, /login, /refresh
+인증:     POST /api/v1/auth/register, /login, /refresh, /logout
+          POST /api/v1/auth/password-reset/request, /confirm
+          POST /api/v1/auth/email-verify/request, /confirm
 사용자:   GET/PUT /api/v1/users/me
-영화:     GET /api/v1/movies, /movies/{id}, /movies/search
+영화:     GET /api/v1/movies, /movies/{id}, /movies/search (장르/연도 필터 + 정렬)
+          GET /api/v1/movies/genres, /movies/onboarding, /movies/{id}/similar
 평점:     POST/GET/PUT/DELETE /api/v1/ratings
-추천:     GET /api/v1/recommendations
+추천:     GET /api/v1/recommendations, /recommendations/embedding-coverage
+          POST/GET/DELETE /api/v1/recommendations/not-interested
+트렌딩:   GET /api/v1/trending
 ```
 
 ### 지능형 추천 전략 🎯
@@ -208,7 +213,7 @@ docker compose exec app pytest tests/ -v
 
 최신 업데이트 내역은 [UPDATE.md](./UPDATE.md)를 참고하세요.
 
-**Current Version**: v2.5.0
+**Current Version**: v2.6.0
 
 ## 📊 데이터셋
 
