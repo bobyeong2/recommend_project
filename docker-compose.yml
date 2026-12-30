@@ -60,7 +60,21 @@ services:
   redis:
     image: redis:7-alpine
     container_name: bob_redis
-    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"]
+    # Redis는 원래 추천 캐시 전용(날아가도 그만)으로 설계됐지만, 이후 JWT 블랙리스트와
+    # 리프레시 로테이션 재사용 방지(jti)까지 같이 들어오면서 "유실되면 안 되는 인증 상태"를
+    # 저장하게 됨. 영속성 없이 컨테이너가 재생성되면 이미 로그아웃/소비된 토큰이 다시
+    # 유효해지는 위험이 있어 AOF를 켬. everysec도 장애 시 최대 1초 유실 가능성은 있음.
+    # noeviction: 캐시가 가득 차도 추천 캐시(지워져도 무해)를 지우려고 블랙리스트/jti
+    # 레코드(지워지면 안 됨)까지 같이 쫓아내지 않도록 함 - 대신 메모리가 차면 새 쓰기가
+    # 거부되므로 maxmemory와 함께 모니터링이 필요함
+    command: >
+      redis-server
+      --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+      --appendonly yes
+      --appendfsync everysec
+      --maxmemory-policy noeviction
+    volumes:
+      - redis_data:/data
     ports:
       - "127.0.0.1:6379:6379"
     healthcheck:
@@ -109,3 +123,4 @@ volumes:
   mysql_data:
   prometheus_data:
   grafana_data:
+  redis_data:
