@@ -9,6 +9,20 @@ import re
 PASSWORD_MAX_BYTES = 72
 
 
+def validate_password_policy(v: str) -> str:
+    """비밀번호 정책: 8-128자(UTF-8 기준 72바이트 이하), 영문+숫자+특수문자.
+    UserCreate와 PasswordResetConfirm이 공유함 (회원가입이든 재설정이든 같은 규칙이어야 함)"""
+    if len(v.encode('utf-8')) > PASSWORD_MAX_BYTES:
+        raise ValueError(f'비밀번호는 UTF-8 기준 {PASSWORD_MAX_BYTES}바이트를 초과할 수 없습니다')
+    if not re.search(r'[A-Za-z]', v):
+        raise ValueError('비밀번호는 영문을 포함해야 합니다')
+    if not re.search(r'\d', v):
+        raise ValueError('비밀번호는 숫자를 포함해야 합니다')
+    if not re.search(r'[!@#$%^&*(),.?":{}|<>]', v):
+        raise ValueError('비밀번호는 특수문자를 포함해야 합니다')
+    return v
+
+
 class UserCreate(BaseModel):
     email: EmailStr
     username: str = Field(..., min_length=3, max_length=50)
@@ -18,16 +32,7 @@ class UserCreate(BaseModel):
     @field_validator('password')
     @classmethod
     def validate_password(cls, v):
-        """비밀번호 정책: 8-128자(UTF-8 기준 72바이트 이하), 영문+숫자+특수문자"""
-        if len(v.encode('utf-8')) > PASSWORD_MAX_BYTES:
-            raise ValueError(f'비밀번호는 UTF-8 기준 {PASSWORD_MAX_BYTES}바이트를 초과할 수 없습니다')
-        if not re.search(r'[A-Za-z]', v):
-            raise ValueError('비밀번호는 영문을 포함해야 합니다')
-        if not re.search(r'\d', v):
-            raise ValueError('비밀번호는 숫자를 포함해야 합니다')
-        if not re.search(r'[!@#$%^&*(),.?":{}|<>]', v):
-            raise ValueError('비밀번호는 특수문자를 포함해야 합니다')
-        return v
+        return validate_password_policy(v)
 
     @field_validator('username')
     @classmethod
@@ -74,3 +79,21 @@ class UserUpdate(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     username: Optional[str] = None
+
+
+class PasswordResetRequest(BaseModel):
+    email: EmailStr
+
+
+class PasswordResetConfirm(BaseModel):
+    token: str
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator('new_password')
+    @classmethod
+    def validate_new_password(cls, v):
+        return validate_password_policy(v)
+
+
+class EmailVerifyConfirm(BaseModel):
+    token: str

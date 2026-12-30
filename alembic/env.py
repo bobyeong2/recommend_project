@@ -15,7 +15,6 @@ from app.models.training import TrainingUser,TrainingRating  # 추가
 from app.models.movie_stats import MovieStats  # 추가
 from app.models.movie_external_id import MovieExternalId  # 추가 (TMDB 등 외부 ID 매핑)
 from app.models.movie_review import MovieReview  # 추가 (TMDB 등 외부 리뷰)
-from app.models.watchlist import Watchlist  # 추가 (찜 목록)
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

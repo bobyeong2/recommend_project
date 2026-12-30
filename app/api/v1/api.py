@@ -6,7 +6,6 @@ from app.api.v1.endpoints import auth
 from app.api.v1.endpoints import ratings
 from app.api.v1.endpoints import users
 from app.api.v1.endpoints import trending
-from app.api.v1.endpoints import watchlist
 api_router = APIRouter()
 
 api_router.include_router(
@@ -50,10 +49,4 @@ api_router.include_router(
     not_interested.router,
     prefix="/recommendations/not-interested",
     tags=["recommendations"]
-)
-
-api_router.include_router(
-    watchlist.router,
-    prefix="/watchlist",
-    tags=["watchlist"]
 )
