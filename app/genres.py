@@ -2,7 +2,7 @@ def parse_genres(genres):
     if not genres:
         return set()
     if isinstance(genres, str):
-        return set(genres.split("|"))
+        return {token for token in genres.split("|") if token}
     return set(genres)
 
 
