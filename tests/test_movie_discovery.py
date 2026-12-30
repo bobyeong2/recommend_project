@@ -1,0 +1,135 @@
+from uuid import uuid4
+
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+
+from app.core.database import AsyncSessionLocal, get_db
+from app.main import app
+from app.ml.inference.predictor import MovieRecommender
+from app.models.movie import Movie
+
+
+async def _register_and_login(client, username):
+    credentials = {"email": f"{username}@test.com", "username": username, "password": "Test1234!"}
+    register_response = await client.post("/api/v1/auth/register", json=credentials)
+    assert register_response.status_code == 201, register_response.text
+
+    login_response = await client.post(
+        "/api/v1/auth/login",
+        json={"email": credentials["email"], "password": credentials["password"]},
+    )
+    assert login_response.status_code == 200, login_response.text
+    return login_response.json()
+
+
+async def _a_movie_id() -> int:
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(select(Movie.id).limit(1))
+        return result.scalar_one()
+
+
+BASE = "/api/v1/recommendations/not-interested"
+
+
+@pytest_asyncio.fixture
+async def client():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as session:
+        yield session
+
+
+async def _headers(client):
+    tokens = await _register_and_login(client, f"ni{uuid4().hex[:10]}")
+    return {"Authorization": f"Bearer {tokens['access_token']}"}
+
+
+@pytest.mark.asyncio
+async def test_similar_movies(client, monkeypatch):
+    async with AsyncSessionLocal() as db:
+        # Keep fixture movies uncommitted and visible only to this request session.
+        monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+        genre = uuid4().hex
+        pair = f"{genre}|{genre}B"
+        code = -(uuid4().int % 1000000000 + 1)
+        movies = [
+            Movie(title="target", genres=pair, movie_code=code),
+            Movie(title="partial", genres=genre, popularity=100, movie_code=code-1),
+            Movie(title="exact", genres=pair, popularity=1, movie_code=code-2),
+            Movie(title="tie A", genres=pair, popularity=2, movie_code=code-3),
+            Movie(title="tie B", genres=pair, popularity=2, movie_code=code-4),
+            Movie(title="empty", genres="", movie_code=code-5),
+            Movie(title="TMDB", genres=pair, popularity=999),
+        ]
+        db.add_all(movies)
+        await db.flush()
+        url = f"/api/v1/movies/{movies[0].id}/similar"
+        response = await client.get(url)
+        assert response.status_code == 200, response.text
+        assert [m["id"] for m in response.json()] == [movies[i].id for i in (3, 4, 2, 1)]
+        assert (await client.get(url, params={"limit": 1})).json() == response.json()[:1]
+        assert (await client.get(f"/api/v1/movies/{movies[5].id}/similar")).json() == []
+        assert (await client.get("/api/v1/movies/-1/similar")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_dismissal_permissions(client):
+    for method, path in [("GET", "ids"), ("POST", "1"), ("DELETE", "1")]:
+        response = await client.request(method, f"{BASE}/{path}")
+        assert response.status_code in (401, 403)
+    response = await client.post(f"{BASE}/-1", headers=await _headers(client))
+    assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_dismissal_idempotence_and_isolation(client):
+    movie_id = await _a_movie_id()
+    path = f"{BASE}/{movie_id}"
+    owner = await _headers(client)
+    other = await _headers(client)
+    for _ in range(2):
+        assert (await client.post(path, headers=owner)).status_code == 200
+    assert (await client.get(f"{BASE}/ids", headers=other)).json() == []
+    assert (await client.delete(path, headers=other)).status_code == 204
+    assert (await client.get(f"{BASE}/ids", headers=owner)).json() == [movie_id]
+    for _ in range(2):
+        assert (await client.delete(path, headers=owner)).status_code == 204
+    assert (await client.get(f"{BASE}/ids", headers=owner)).json() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strategy, count", [("popular", 0), ("content_based", 1), ("hybrid", 5)])
+async def test_dismiss_cached_recommendation(client, monkeypatch, strategy, count):
+    headers = await _headers(client)
+    if strategy == "hybrid":
+        # A newly registered user has no trained embedding. Force the branch
+        # and use neutral NCF scores while keeping the real candidate selection.
+        monkeypatch.setattr(MovieRecommender, "has_user_embedding", lambda self, uid: True)
+        monkeypatch.setattr(MovieRecommender, "predict", lambda self, uid, ids: {})
+
+    if count:
+        async with AsyncSessionLocal() as db:
+            ids = (await db.scalars(
+                select(Movie.id)
+                .where(Movie.movie_code.isnot(None), Movie.genres != "")
+                .order_by(Movie.popularity.desc())
+                .limit(count)
+            )).all()
+        assert len(ids) == count
+        for movie_id in ids:
+            rating = await client.post(
+                "/api/v1/ratings", headers=headers, json={"movie_id": movie_id, "rating": 9.0}
+            )
+            assert rating.status_code == 201, rating.text
+
+    async def recommended_ids():
+        response = await client.get("/api/v1/recommendations", headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.json()["strategy"] == strategy
+        return [row["movie_id"] for row in response.json()["recommendations"]]
+
+    before = await recommended_ids()
+    dismissed = before[0]
+    assert (await client.post(f"{BASE}/{dismissed}", headers=headers)).status_code == 200
+    after = await recommended_ids()
+    assert after and dismissed not in after

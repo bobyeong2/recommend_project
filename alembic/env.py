@@ -7,6 +7,7 @@ from alembic import context
 
 from app.core.config import settings
 from app.core.database import Base
+from app.models.not_interested import NotInterested
 from app.models.user import User
 from app.models.movie import Movie
 from app.models.user_rating import UserRating

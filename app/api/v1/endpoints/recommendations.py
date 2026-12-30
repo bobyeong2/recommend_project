@@ -7,6 +7,7 @@ from typing import List, Dict #260322추가
 from app.core.database import get_db
 from app.core.metrics import metrics # 260325 추가
 
+from app.api.v1.endpoints.not_interested import get_not_interested_ids
 from app.models.movie import Movie
 from app.models.user_rating import UserRating # 260320추가
 # from app.models.training import TrainingRating #260322추가
@@ -180,13 +181,14 @@ async def _generate_recommendations(
     # 전락하면서 콘텐츠 기반 개인화를 오히려 잃어버리게 됨)
     strategy = ""
     reason_template = ""
+    dismissed = await get_not_interested_ids(db, user_id)
     if rating_count == 0:
         # 신규 사용자용
         logger.info(f"인기 영화 추천: user_id={user_id}")
         strategy = "popular"
         reason_template = "많은 사용자가 높게 평가한 인기영화"
 
-        movie_stats = await get_movie_stats(db)
+        movie_stats = [row for row in await get_movie_stats(db) if row["movie_id"] not in dismissed]
         recommendations = await run_in_threadpool(rec.recommend_popular, movie_stats, top_k * 2)
 
     elif rating_count <= 4 or not rec.has_user_embedding(user_id):
@@ -200,7 +202,7 @@ async def _generate_recommendations(
 
         user_rated_movies = await get_user_rated_movies_with_genres(db, user_id)
         rated_movie_ids = [r["movie_id"] for r in user_rated_movies]
-        candiate_movies = await get_candidate_movies_with_genres(db, rated_movie_ids)
+        candiate_movies = await get_candidate_movies_with_genres(db, rated_movie_ids + list(dismissed))
         recommendations = await run_in_threadpool(
             rec.recommend_content_based, user_rated_movies, candiate_movies, top_k * 2
         )
@@ -211,7 +213,7 @@ async def _generate_recommendations(
         strategy = "hybrid"
         reason_template = "당신의 평점 패턴 기반 개인화 추천"
         rated_movie_ids = {r.movie_id for r in user_ratings}
-        candidate_movie_ids = [mid for mid in all_movie_ids if mid not in rated_movie_ids]
+        candidate_movie_ids = [mid for mid in all_movie_ids if mid not in rated_movie_ids and mid not in dismissed]
 
         # 영화별 평균 평점(비개인화 성분)
         avg_scores = await get_movie_average_scores(db, candidate_movie_ids)
@@ -291,7 +293,10 @@ async def _get_or_generate_recommendations(
     model_version = get_recommender().model_version
 
     cached_data = await redis_client.get_recommendation_cache(user_id, version, top_k, apply_mmr, model_version)
-    if cached_data:
+    # Redis invalidation can fail during an outage. Never serve a stale dismissal.
+    if cached_data and (await get_not_interested_ids(db, user_id)).isdisjoint(
+        item["movie_id"] for item in cached_data["recommendations"]
+    ):
         logger.info(f"캐시에서 추천 결과 반환: user_id={user_id}")
         return RecommendationResponse(**cached_data)
 

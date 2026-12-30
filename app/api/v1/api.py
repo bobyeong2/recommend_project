@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.v1.endpoints import recommendations
+from app.api.v1.endpoints import recommendations, not_interested
 from app.api.v1.endpoints import movies
 from app.api.v1.endpoints import auth
 from app.api.v1.endpoints import ratings
@@ -45,3 +45,8 @@ api_router.include_router(
     tags=["trending"]
 )
 
+api_router.include_router(
+    not_interested.router,
+    prefix="/recommendations/not-interested",
+    tags=["recommendations"]
+)
