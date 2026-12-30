@@ -14,7 +14,7 @@ from app.models.user_rating import UserRating # 260320추가
 from app.models.movie_stats import MovieStats #260323추가
 from app.models.user import User # 260320추가
 from app.api.dependencies import get_current_user
-from app.ml.inference.predictor import MovieRecommender, is_valid_rating
+from app.ml.inference.predictor import MovieRecommender, build_genre_preferences, is_valid_rating
 from app.schemas.recommendation import (
     PredictionRequest,
     PredictionResponse,
@@ -182,34 +182,30 @@ async def _generate_recommendations(
     strategy = ""
     reason_template = ""
     dismissed = await get_not_interested_ids(db, user_id)
-    if rating_count == 0:
-        # 신규 사용자용
+    excluded = {r.movie_id for r in user_ratings} | dismissed
+    use_hybrid = rating_count > 4 and rec.has_user_embedding(user_id)
+    user_rated_movies = []
+    if rating_count and not use_hybrid:
+        if rating_count > 4:
+            metrics.embedding_fallback_total.inc()
+        user_rated_movies = await get_user_rated_movies_with_genres(db, user_id)
+
+    if not use_hybrid and not build_genre_preferences(user_rated_movies):
         logger.info(f"인기 영화 추천: user_id={user_id}")
         strategy = "popular"
         reason_template = "많은 사용자가 높게 평가한 인기영화"
 
-        movie_stats = [row for row in await get_movie_stats(db) if row["movie_id"] not in dismissed]
+        movie_stats = [row for row in await get_movie_stats(db) if row["movie_id"] not in excluded]
         recommendations = await run_in_threadpool(rec.recommend_popular, movie_stats, top_k * 2)
 
-    elif rating_count <= 4 or not rec.has_user_embedding(user_id):
-        # 초기 사용자 또는 (평점은 쌓였지만) 아직 NCF 임베딩이 없는 사용자: CBF 기반
-        has_embedding = rec.has_user_embedding(user_id)
-        logger.info(
-            f"CBF 기반 추천: user_id={user_id}, rating_count={rating_count}, "
-            f"has_embedding={has_embedding}"
-        )
-        if rating_count > 4 and not has_embedding:
-            # rating_count<=4로 인한 "정상적인" CBF와 구분 - 하이브리드 자격은
-            # 되는데 재학습이 안 돼서 폴백한 경우만 셈
-            metrics.embedding_fallback_total.inc()
+    elif not use_hybrid:
+        logger.info(f"CBF recommendations: user_id={user_id}, rating_count={rating_count}")
         strategy = "content_based"
         reason_template = "좋아하는 영화와 유사한 장르"
 
-        user_rated_movies = await get_user_rated_movies_with_genres(db, user_id)
-        rated_movie_ids = [r["movie_id"] for r in user_rated_movies]
-        candiate_movies = await get_candidate_movies_with_genres(db, rated_movie_ids + list(dismissed))
+        candidate_movies = await get_candidate_movies_with_genres(db, list(excluded))
         recommendations = await run_in_threadpool(
-            rec.recommend_content_based, user_rated_movies, candiate_movies, top_k * 2
+            rec.recommend_content_based, user_rated_movies, candidate_movies, top_k * 2
         )
 
     else:
@@ -217,8 +213,7 @@ async def _generate_recommendations(
         logger.info(f"하이브리드 추천: user_id={user_id}, rating_count={rating_count}")
         strategy = "hybrid"
         reason_template = "당신의 평점 패턴 기반 개인화 추천"
-        rated_movie_ids = {r.movie_id for r in user_ratings}
-        candidate_movie_ids, avg_scores = await get_hybrid_candidates(db, rated_movie_ids | dismissed)
+        candidate_movie_ids, avg_scores = await get_hybrid_candidates(db, excluded)
 
         # 하이브리드 추천
         recommendations = await run_in_threadpool(
