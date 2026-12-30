@@ -14,7 +14,7 @@ from app.models.user_rating import UserRating # 260320추가
 from app.models.movie_stats import MovieStats #260323추가
 from app.models.user import User # 260320추가
 from app.api.dependencies import get_current_user
-from app.ml.inference.predictor import MovieRecommender
+from app.ml.inference.predictor import MovieRecommender, is_valid_rating
 from app.schemas.recommendation import (
     PredictionRequest,
     PredictionResponse,
@@ -452,7 +452,7 @@ async def predict_ratings(
         predictions=[
             PredictionItem(
                 movie_id=mid,
-                predicted_rating=round(rating, 2)
+                predicted_rating=round(rating if is_valid_rating(rating) else rec.global_mean, 2)
             )
             for mid, rating in predictions.items()
         ]

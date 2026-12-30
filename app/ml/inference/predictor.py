@@ -3,6 +3,7 @@ from typing import List, Dict
 from pathlib import Path
 
 import math
+from numbers import Real
 from collections import Counter
 import logging
 import os
@@ -10,6 +11,16 @@ import os
 from app.genres import jaccard_similarity, parse_genres
 
 logger = logging.getLogger(__name__)
+
+
+def is_valid_rating(value: object) -> bool:
+    return (
+        isinstance(value, Real)
+        and not isinstance(value, bool)
+        and 1 <= value <= 10
+        and math.isfinite(value)
+    )
+
 
 class MovieRecommender:
     """
@@ -80,7 +91,11 @@ class MovieRecommender:
         self.model.load_state_dict(checkpoint["model_state_dict"])
         self.model.eval()
         
-        self.global_mean = checkpoint.get("rating_mean", self.global_mean)
+        rating_mean = checkpoint.get("rating_mean")
+        if is_valid_rating(rating_mean):
+            self.global_mean = float(rating_mean)
+        else:
+            logger.warning("Missing or invalid checkpoint rating_mean, using %s", self.global_mean)
         self._initialized = True
         
         logger.info(f"✓ 모델 로드 완료")
