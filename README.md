@@ -155,20 +155,19 @@ recommend_project/
 ## 🧠 추천 알고리즘
 
 **Neural Collaborative Filtering (NCF)**
-- Embedding Dimension: 32
-- Hidden Layers: [64, 32, 16]
+- Embedding Dimension: 64
+- Hidden Layers: [256, 128, 64]
 - Dropout: 0.1
 - Optimizer: Adam (LR: 0.001)
-- RMSE: 1.3858
+- RMSE: 1.2771 (서비스 유저 포함 재학습 후)
 
 **하이브리드 전략**
 ```python
-# 평점 5개 이상 사용자
-final_score = (NCF_prediction × 0.7) + (CF_score × 0.3)
+# 평점 5개 이상 사용자 (실제 NCF 임베딩을 보유한 경우)
+final_score = (NCF_prediction × 0.7) + (avg_rating_score × 0.3)
 
-# 협업 필터링 (CF)
-- 코사인 유사도 기반 사용자-사용자 유사도
-- Top-K 유사 사용자의 평점 가중 평균
+# avg_rating_score: movie_stats에 사전 집계된 영화별 평균 평점
+# (사용자마다 달라지는 협업 필터링이 아니라, 비개인화 보정 신호로 사용함)
 ```
 
 ---
