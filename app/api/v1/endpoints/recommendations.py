@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select #260322추가
 from typing import List, Dict #260322추가
@@ -186,7 +187,7 @@ async def _generate_recommendations(
         reason_template = "많은 사양자가 높게 평가한 인기영화"
 
         movie_stats = await get_movie_stats(db)
-        recommendations = rec.recommend_popular(movie_stats, top_k * 2) # MMR을 위해 top_k의 2배를 지정
+        recommendations = await run_in_threadpool(rec.recommend_popular, movie_stats, top_k * 2)
 
     elif rating_count <= 4 or not rec.has_user_embedding(user_id):
         # 초기 사용자 또는 (평점은 쌓였지만) 아직 NCF 임베딩이 없는 사용자: CBF 기반
@@ -200,7 +201,9 @@ async def _generate_recommendations(
         user_rated_movies = await get_user_rated_movies_with_genres(db, user_id)
         rated_movie_ids = [r["movie_id"] for r in user_rated_movies]
         candiate_movies = await get_candidate_movies_with_genres(db, rated_movie_ids)
-        recommendations = rec.recommend_content_based(user_rated_movies, candiate_movies, top_k * 2)
+        recommendations = await run_in_threadpool(
+            rec.recommend_content_based, user_rated_movies, candiate_movies, top_k * 2
+        )
 
     else:
         # 평점도 충분하고 NCF 임베딩도 있는 사용자
@@ -214,7 +217,8 @@ async def _generate_recommendations(
         avg_scores = await get_movie_average_scores(db, candidate_movie_ids)
 
         # 하이브리드 추천
-        recommendations = rec.recommend_hybrid(
+        recommendations = await run_in_threadpool(
+            rec.recommend_hybrid,
             user_id,
             candidate_movie_ids,
             avg_scores,
@@ -235,7 +239,9 @@ async def _generate_recommendations(
             rec_item["genres"] = genres_map.get(rec_item["movie_id"], "")
 
         # MMR 적용
-        recommendations = rec.apply_mmr_diversity(recommendations, top_k, lambda_param=0.7)
+        recommendations = await run_in_threadpool(
+            rec.apply_mmr_diversity, recommendations, top_k, lambda_param=0.7
+        )
     else:
         recommendations = recommendations[:top_k]
 

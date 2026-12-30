@@ -193,14 +193,17 @@ class MovieRecommender:
         selected.append(candidates[best_idx])
         remaining_indices.remove(best_idx)
         
+        max_similarities = [0.0] * len(candidates)
         while len(selected) < top_k and remaining_indices:
+            latest_genres = selected[-1]['_genres_set']
             mmr_scores = []
             
             for idx in remaining_indices:
                 cand = candidates[idx]
                 relevance = cand['_norm_score']
-                max_sim = max(jaccard_similarity(cand['_genres_set'], s['_genres_set']) for s in selected)
-                mmr = lambda_param * relevance - (1 - lambda_param) * max_sim
+                similarity = jaccard_similarity(cand['_genres_set'], latest_genres)
+                max_similarities[idx] = max(max_similarities[idx], similarity)
+                mmr = lambda_param * relevance - (1 - lambda_param) * max_similarities[idx]
                 mmr_scores.append((idx, mmr))
             
             best_idx, _ = max(mmr_scores, key=lambda x: x[1])

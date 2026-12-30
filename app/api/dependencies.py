@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.core.database import get_db
-from app.core.redis_client import redis_client
+from app.core.redis_client import redis_client, RedisUnavailableError
 from app.core.security import decode_token
 from app.models.user import User
 
@@ -28,11 +28,21 @@ async def get_current_user(
         )
 
     jti = payload.get("jti")
-    if jti and await redis_client.is_token_blacklisted(jti):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="유효하지 않은 토큰입니다"
-        )
+    if jti:
+        try:
+            blacklisted = await redis_client.is_token_blacklisted(jti)
+        except RedisUnavailableError:
+            # fail-closed: 이미 로그아웃/무효화된 토큰이 Redis 장애 동안 다시
+            # 통과하는 것을 막기 위해, 확인 자체가 안 되면 인증을 거부함
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="인증 상태를 확인할 수 없습니다. 잠시 후 다시 시도해주세요"
+            )
+        if blacklisted:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="유효하지 않은 토큰입니다"
+            )
 
     # 토큰 타입 확인
     if payload.get("type") != "access":

@@ -86,29 +86,27 @@ async def test_logout_also_revokes_provided_refresh_token(credentials):
 
 
 @pytest.mark.asyncio
-async def test_logout_fails_closed_when_refresh_token_blacklist_write_fails(credentials, monkeypatch):
-    """
-    access token 블랙리스트 등록은 성공하고 refresh token 쪽만 실패하는 경우,
-    로그아웃이 200(성공)을 반환해서는 안 됨 - 그러면 사용자는 로그아웃됐다고
-    믿지만 탈취된 refresh token은 계속 유효한 상태로 남게 됨.
-    """
+async def test_logout_can_retry_after_batch_failure(credentials, monkeypatch):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         tokens = await _register_and_login(client, credentials)
         headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+        body = {"refresh_token": tokens["refresh_token"]}
 
-        original_blacklist_token = redis_client.blacklist_token
-        mock_blacklist = AsyncMock(side_effect=[True, False])
-        monkeypatch.setattr(redis_client, "blacklist_token", mock_blacklist)
-        try:
-            logout_response = await client.post(
-                "/api/v1/auth/logout",
-                headers=headers,
-                json={"refresh_token": tokens["refresh_token"]},
-            )
-        finally:
-            monkeypatch.setattr(redis_client, "blacklist_token", original_blacklist_token)
+        with monkeypatch.context() as patch:
+            blacklist = AsyncMock(return_value=False)
+            patch.setattr(redis_client, "blacklist_tokens", blacklist)
+            failed = await client.post("/api/v1/auth/logout", headers=headers, json=body)
+            assert failed.status_code == 503, failed.text
+            blacklist.assert_awaited_once()
+            assert len(blacklist.await_args.args[0]) == 2
 
-        assert logout_response.status_code == 503, logout_response.text
+        retry = await client.post("/api/v1/auth/logout", headers=headers, json=body)
+        assert retry.status_code == 200, retry.text
+
+        me = await client.get("/api/v1/auth/me", headers=headers)
+        assert me.status_code == 401, me.text
+        refresh = await client.post("/api/v1/auth/refresh", json=body)
+        assert refresh.status_code == 401, refresh.text
 
 
 @pytest.mark.asyncio

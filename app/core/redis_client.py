@@ -1,6 +1,7 @@
 # app/core/redis_client.py
 
 from redis import asyncio as aioredis
+from redis.exceptions import RedisError
 from typing import Optional
 import json
 import logging
@@ -8,6 +9,12 @@ import time
 from app.core.metrics import metrics # 260325 추가
 
 logger = logging.getLogger(__name__)
+
+
+class RedisUnavailableError(Exception):
+    """Redis 조회가 불가능해 블랙리스트 여부를 확인할 수 없을 때 던짐 (fail-closed 처리용)"""
+    pass
+
 
 class RedisClient:
     """
@@ -162,6 +169,25 @@ class RedisClient:
         except Exception as e :
             logger.error(f"캐시 무효화 오류: {e}")
             
+    async def blacklist_tokens(self, tokens: list[tuple[str, int]]) -> bool:
+        """
+        여러 토큰의 (jti, exp)를 하나의 Redis 트랜잭션으로 묶어 무효화함.
+
+        개별 요청 사이에 연결이 끊겨 access만 무효화되고 refresh가
+        남는 부분 성공을 방지함. 모든 등록이 성공하면 True를 반환함.
+        """
+        if not self.redis or not tokens:
+            return False
+        try:
+            async with self.redis.pipeline(transaction=True) as pipe:
+                for jti, exp in tokens:
+                    pipe.set(f"blacklist:jti:{jti}", "1", exat=exp)
+                results = await pipe.execute()
+                return all(results)
+        except RedisError:
+            logger.exception("토큰 일괄 무효화 실패")
+            return False
+
     async def blacklist_token(self, jti: str, exp: int) -> bool:
         """
         JWT 토큰 무효화 등록 (로그아웃 / 리프레시 로테이션)
@@ -200,30 +226,37 @@ class RedisClient:
         """
         토큰이 무효화됐는지 확인 (매 인증 요청마다 호출됨).
 
-        Redis 장애 시에는 의도적으로 fail-open(False 반환, 즉 "무효화 안 됨"으로 간주)함.
-        Redis는 추천 캐시 용도로도 쓰이며 선택적 의존성으로 설계되어 있어, 인증 전체를
-        막아버리면 Redis가 단일 장애점이 됨. Access Token 수명이 15분으로 짧아 blast
-        radius가 제한적이라는 점도 감안한 명시적 트레이드오프임. (리프레시 로테이션의
-        재사용 방지는 claim_jti_once()로 별도 fail-closed 처리함)
+        Redis 장애 시에는 fail-closed함: 확인 자체가 불가능하면 RedisUnavailableError를
+        던져 호출자(get_current_user)가 인증을 거부하게 함. 이전에는 fail-open(False
+        반환)이었는데, 로그아웃/리프레시 로테이션은 이미 fail-closed로 처리하면서 access
+        token 인증만 fail-open으로 남아있어 정책이 일관되지 않았음 - 이미 로그아웃된
+        토큰이 Redis 장애 동안 다시 통과할 수 있는 구멍이었음. Redis 장애 시 인증 API
+        전체가 막히는 비용은 감수하기로 함 (관리자 권한 토큰도 동일하게 취급되는 점,
+        로그아웃의 의미 보장을 우선함).
 
         Args:
             jti (str): JWT의 고유 ID 클레임
 
         Returns:
             bool: 블랙리스트 여부
+
+        Raises:
+            RedisUnavailableError: 블랙리스트 여부를 확인할 수 없을 때
         """
 
         if not self.redis:
-            logger.warning(f"토큰 무효화 확인 불가 (Redis 미연결, fail-open): jti={jti}")
-            return False
+            logger.warning(f"토큰 무효화 확인 불가 (Redis 미연결, fail-closed): jti={jti}")
+            raise RedisUnavailableError("Redis에 연결되어 있지 않습니다")
 
         try :
             key = f"blacklist:jti:{jti}"
             exists = await self.redis.exists(key)
             return exists > 0
+        except RedisUnavailableError:
+            raise
         except Exception as e :
-            logger.warning(f"블랙리스트 확인 오류 (fail-open): jti={jti}, error={e}")
-            return False
+            logger.warning(f"블랙리스트 확인 오류 (fail-closed): jti={jti}, error={e}")
+            raise RedisUnavailableError("블랙리스트 확인 중 오류가 발생했습니다") from e
 
     async def claim_jti_once(self, jti: str, exp: int) -> bool:
         """
