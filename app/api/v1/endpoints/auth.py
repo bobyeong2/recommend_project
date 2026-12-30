@@ -1,5 +1,6 @@
 import logging
 import secrets
+from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials
@@ -12,6 +13,7 @@ from app.core.database import get_db
 from app.core.rate_limit import rate_limit_by_ip
 from app.core.redis_client import redis_client
 from app.core.security import (
+    REFRESH_TOKEN_EXPIRE_DAYS,
     get_password_hash,
     verify_password,
     create_access_token,
@@ -30,10 +32,12 @@ from app.schemas.user import (
     PasswordResetConfirm,
     EmailVerifyConfirm,
 )
-from app.api.dependencies import get_current_user, security
+from app.api.dependencies import get_current_user, require_session, require_sid, security, session_key
 from app.services.email_service import send_email
 
 logger = logging.getLogger(__name__)
+SESSION_TTL_SECONDS = REFRESH_TOKEN_EXPIRE_DAYS * 86400 + 60
+
 router = APIRouter()
 
 PASSWORD_RESET_TTL_SECONDS = 30 * 60  # 30분
@@ -140,8 +144,12 @@ async def login(
     await db.commit()
     
     # 토큰 생성
-    access_token = create_access_token(data={"sub": str(user.id), "token_version": user.token_version})
-    refresh_token = create_refresh_token(data={"sub": str(user.id), "token_version": user.token_version})
+    sid = str(uuid4())
+    claims = {"sub": str(user.id), "token_version": user.token_version, "sid": sid}
+    access_token = create_access_token(data=claims)
+    refresh_token = create_refresh_token(data=claims)
+    if not await redis_client.start_session(session_key(user.id, sid), SESSION_TTL_SECONDS):
+        raise HTTPException(status_code=503, detail="Session creation failed")
 
     return Token(
         access_token=access_token,
@@ -190,6 +198,7 @@ async def refresh_token(
 
     # 이 refresh token(jti)을 원자적으로 "1회 소비" 처리.
     # 이미 소비된 적이 있다면(재사용 시도) 또는 Redis 장애로 확인이 불가하다면 거부함(fail-closed).
+    sid = require_sid(payload)
     if not await redis_client.claim_jti_once(jti, payload["exp"]):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -217,8 +226,10 @@ async def refresh_token(
         )
 
     # 새 토큰 발급
-    access_token = create_access_token(data={"sub": str(user.id), "token_version": user.token_version})
-    refresh_token = create_refresh_token(data={"sub": str(user.id), "token_version": user.token_version})
+    claims = {"sub": str(user.id), "token_version": user.token_version, "sid": sid}
+    access_token = create_access_token(data=claims)
+    refresh_token = create_refresh_token(data=claims)
+    await require_session(user.id, sid, SESSION_TTL_SECONDS)
 
     return Token(
         access_token=access_token,
@@ -258,12 +269,21 @@ async def logout(
     if logout_data.refresh_token:
         refresh_payload = decode_token(logout_data.refresh_token)
         refresh_jti = refresh_payload.get("jti") if refresh_payload else None
-        if refresh_payload and refresh_payload.get("exp") and refresh_jti:
+        if (
+            refresh_payload
+            and refresh_payload.get("type") == "refresh"
+            and refresh_payload.get("sub") == payload["sub"]
+            and refresh_payload.get("sid") == payload["sid"]
+            and refresh_payload.get("exp")
+            and refresh_jti
+        ):
             tokens.append((refresh_jti, refresh_payload["exp"]))
         else:
             logger.warning("로그아웃: 제공된 refresh_token이 유효하지 않아 무효화를 건너뜀")
 
-    if not await redis_client.blacklist_tokens(tokens):
+    if not await redis_client.blacklist_tokens(
+        tokens, session_key=session_key(current_user.id, payload["sid"])
+    ):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="로그아웃 처리에 실패했습니다. 잠시 후 다시 시도해주세요"
