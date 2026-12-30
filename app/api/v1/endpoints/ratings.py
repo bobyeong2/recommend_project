@@ -77,7 +77,16 @@ async def create_rating(
     logger.info(f" 캐시 무효화: user_id={current_user.id}")
     
     metrics.rating_operations.labels(operation="create").inc()
-    
+
+    # 이 영화가 최근 이 사용자에게 추천으로 노출된 적 있다면, 참여도(전환)로 집계함.
+    # consume(조회와 동시에 삭제)해서, 평가 -> 삭제 -> 재평가를 반복해도 같은
+    # 노출 기록으로 전환이 중복 집계되지 않게 함
+    shown_strategy = await redis_client.consume_shown_recommendation(
+        current_user.id, rating_data.movie_id
+    )
+    if shown_strategy:
+        metrics.recommendation_conversions.labels(strategy=shown_strategy).inc()
+
     # movie_stats 갱신 (BackgroundTask)
     background_tasks.add_task(update_movie_stats, rating_data.movie_id)
     return RatingResponse.model_validate(new_rating)
