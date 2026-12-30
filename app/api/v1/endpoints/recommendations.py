@@ -184,7 +184,7 @@ async def _generate_recommendations(
         # 신규 사용자용
         logger.info(f"인기 영화 추천: user_id={user_id}")
         strategy = "popular"
-        reason_template = "많은 사양자가 높게 평가한 인기영화"
+        reason_template = "많은 사용자가 높게 평가한 인기영화"
 
         movie_stats = await get_movie_stats(db)
         recommendations = await run_in_threadpool(rec.recommend_popular, movie_stats, top_k * 2)
@@ -196,7 +196,7 @@ async def _generate_recommendations(
             f"has_embedding={rec.has_user_embedding(user_id)}"
         )
         strategy = "content_based"
-        reason_template = "종하사는 영화와 유사한 장르"
+        reason_template = "좋아하는 영화와 유사한 장르"
 
         user_rated_movies = await get_user_rated_movies_with_genres(db, user_id)
         rated_movie_ids = [r["movie_id"] for r in user_rated_movies]
@@ -265,6 +265,7 @@ async def _generate_recommendations(
                     title=movie.title,
                     predicted_rating=round(rec_item["predicted_rating"], 2),
                     reason=reason_template,
+                    strategy=strategy,
                     genres=movie.genres
                 )
             )
