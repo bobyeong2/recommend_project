@@ -5,6 +5,7 @@ from app.api.v1.endpoints import movies
 from app.api.v1.endpoints import auth
 from app.api.v1.endpoints import ratings
 from app.api.v1.endpoints import users
+from app.api.v1.endpoints import trending
 api_router = APIRouter()
 
 api_router.include_router(
@@ -36,5 +37,11 @@ api_router.include_router(
     movies.router,
     prefix="/movies",
     tags=["movies"]
+)
+
+api_router.include_router(
+    trending.router,
+    prefix="/trending",
+    tags=["trending"]
 )
 

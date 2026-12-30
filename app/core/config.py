@@ -23,6 +23,10 @@ class Settings(BaseSettings):
         return v
     
     MODEL_PATH: str = "models/best_ncf_model.pth"
+
+    # TMDB(The Movie Database) 연동용. 비어있으면 TMDB 관련 기능은 비활성화됨
+    # (https://www.themoviedb.org/settings/api 에서 무료 발급)
+    TMDB_API_KEY: str = ""
     
     BACKEND_CORS_ORIGINS: List[str] = [
         "http://localhost:5173",

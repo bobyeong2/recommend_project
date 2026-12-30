@@ -226,22 +226,27 @@ class MovieRecommender:
         return [{"movie_id": m["movie_id"], "predicted_rating": m["predicted_rating"]} for m in sorted_movies]
         
     def recommend_content_based(self, user_rated_movies: List[Dict], candidate_movies: List[Dict], top_k: int = 10) -> List[Dict]:
-        genre_preferences = Counter()
-                
-        for movie in user_rated_movies:
-            rating = movie["rating"]
-            genres = movie.get("genres", "")
+        def build_genre_preferences(min_rating: float) -> Counter:
+            preferences = Counter()
+            for movie in user_rated_movies:
+                rating = movie["rating"]
+                genres = movie.get("genres", "")
+                genres = genres.split("|") if isinstance(genres, str) else []
 
-            if isinstance(genres, str):
-                genres = genres.split("|")
-            else:
-                genres = []
+                if rating >= min_rating:
+                    weight = rating / 10.0
+                    for genre in genres:
+                        preferences[genre] += weight
+            return preferences
 
-            if rating >= 7.0:
-                weight = rating / 10.0
-                for genre in genres:
-                    genre_preferences[genre] += weight
-                    
+        genre_preferences = build_genre_preferences(min_rating=7.0)
+        if not genre_preferences:
+            # 평점을 전부 7점 미만으로만 준 사용자는 "선호 장르"가 아예 없는 걸로
+            # 처리되어 추천이 0건이 되어버림 (실제로 평점을 전부 5점대로 준 사용자에서
+            # 재현 확인함). 7점 기준을 완전히 포기하는 대신, 평점을 매겼다는 사실
+            # 자체를 약한 선호 신호로 써서 완전히 빈 결과를 내는 것보다는 낫게 함
+            genre_preferences = build_genre_preferences(min_rating=0.0)
+
         max_preference = max(genre_preferences.values()) if genre_preferences else 1.0
         scored_movies = []
         

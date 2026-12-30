@@ -96,8 +96,14 @@ async def get_candidate_movies_with_genres(
     """
     추천 후보 영화 + 장르 정보
     """
+    # movie_code가 없는 영화(TMDB 신작 수집분)는 장르 정보가 비어 있고 평점 이력도
+    # 없어 콘텐츠 기반 추천에 기여를 못 하면서, 전체 후보 수만 키워 연산 비용을
+    # 늘림 (35,387개로 늘어난 뒤 CBF 추천 응답시간이 0.5초 -> 4초 이상으로 저하된 것을
+    # 실측으로 확인함). 개인화 추천 후보 풀은 장르 데이터가 갖춰진 기존 큐레이션
+    # 데이터셋으로 한정함 - 신작은 트렌딩/찾아보기에서는 그대로 노출됨
     result = await db.execute(
         select(Movie.id, Movie.genres)
+        .where(Movie.movie_code.isnot(None))
         .where(Movie.id.notin_(exclude_movie_ids) if exclude_movie_ids else True)
     )
     
@@ -159,7 +165,9 @@ async def _generate_recommendations(
     rating_count = len(user_ratings)
 
     # 모든 영화 ID를 가져오기
-    result = await db.execute(select(Movie.id))
+    # get_candidate_movies_with_genres와 동일한 이유로 개인화 추천 후보는
+    # movie_code가 있는(장르·평점 이력이 갖춰진) 큐레이션 데이터셋으로 한정함
+    result = await db.execute(select(Movie.id).where(Movie.movie_code.isnot(None)))
     all_movie_ids = [row[0] for row in result.fetchall()]
 
     if not all_movie_ids:
