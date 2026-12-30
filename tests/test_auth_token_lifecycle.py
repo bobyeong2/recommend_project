@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -35,6 +36,20 @@ def _headers(tokens):
 
 async def _refresh(client, token):
     return await client.post("/api/v1/auth/refresh", json={"refresh_token": token})
+
+
+@pytest.mark.asyncio
+async def test_concurrent_refresh_claims_token_once(credentials):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        token = (await _register_and_login(client, credentials))["refresh_token"]
+        responses = await asyncio.gather(_refresh(client, token), _refresh(client, token))
+
+    winner, replay = sorted(responses, key=lambda response: response.status_code)
+    assert (winner.status_code, replay.status_code) == (200, 401)
+    jti = decode_token(token)["jti"]
+    assert decode_token(winner.json()["refresh_token"])["jti"] != jti
+    assert replay.json()["detail"] == "이미 사용되었거나 유효하지 않은 Refresh Token입니다"
+    assert await redis_client.is_token_blacklisted(jti)
 
 
 @pytest.mark.asyncio
