@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Query,BackgroundTasks #260323추가
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy import select, and_, func
 from typing import List
 
@@ -16,6 +17,13 @@ from app.core.metrics import metrics
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def _duplicate_rating_error() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="이미 평점을 등록한 영화입니다. 수정하려면 PUT 요청을 사용하세요"
+    )
 
 
 @router.post("", response_model=RatingResponse, status_code=status.HTTP_201_CREATED)
@@ -56,10 +64,7 @@ async def create_rating(
     existing_rating = result.scalar_one_or_none()
     
     if existing_rating:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="이미 평점을 등록한 영화입니다. 수정하려면 PUT 요청을 사용하세요"
-        )
+        raise _duplicate_rating_error()
     
     # 평점 생성
     new_rating = UserRating(
@@ -68,8 +73,15 @@ async def create_rating(
         rating=rating_data.rating
     )
     
-    db.add(new_rating)
-    await db.commit()
+    try:
+        db.add(new_rating)
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        args = exc.orig.args
+        if args and args[0] == 1062 and "unique_user_movie_rating" in str(exc.orig):
+            raise _duplicate_rating_error() from exc
+        raise
     await db.refresh(new_rating)
     
     # 평점 등록 후 캐시 무효화

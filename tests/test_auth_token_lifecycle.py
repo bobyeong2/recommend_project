@@ -1,3 +1,4 @@
+import asyncio
 from http.cookies import SimpleCookie
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -65,6 +66,20 @@ async def _refresh(client, token):
     client.cookies.clear()
     client.cookies.set(COOKIE, token, domain="test.example", path="/api/v1/auth")
     return await client.post("/api/v1/auth/refresh")
+
+
+@pytest.mark.asyncio
+async def test_concurrent_refresh_claims_token_once(credentials):
+    async with auth_client() as client:
+        token = (await _register_and_login(client, credentials))["refresh_token"]
+        responses = await asyncio.gather(_refresh(client, token), _refresh(client, token))
+
+    winner, replay = sorted(responses, key=lambda response: response.status_code)
+    assert (winner.status_code, replay.status_code) == (200, 401)
+    jti = decode_token(token)["jti"]
+    assert decode_token(winner.cookies[COOKIE])["jti"] != jti
+    assert replay.json()["detail"] == "이미 사용되었거나 유효하지 않은 Refresh Token입니다"
+    assert await redis_client.is_token_blacklisted(jti)
 
 
 @pytest.mark.asyncio

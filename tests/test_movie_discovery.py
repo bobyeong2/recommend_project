@@ -1,15 +1,19 @@
+import asyncio
 from datetime import date
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
 from tests.auth_client import auth_client
 from sqlalchemy import select
 
 from app.core.database import AsyncSessionLocal, get_db
+from app.core.security import decode_token
 from app.main import app
 from app.ml.inference.predictor import MovieRecommender
 from app.models.movie import Movie
+from app.models.user_rating import UserRating
 
 
 async def _register_and_login(client, username):
@@ -64,6 +68,51 @@ async def movie_db(monkeypatch):
     async with AsyncSessionLocal() as db:
         monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
         yield db
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fragment", ["' OR '1'='1", "'; SELECT 1; -- "])
+async def test_search_sql_text_is_literal(client, movie_db, fragment):
+    query = fragment + uuid4().hex
+    target = Movie(title=query)
+    movie_db.add_all([target, Movie(title="unrelated")])
+    await movie_db.flush()
+    response = await client.get("/api/v1/movies/search", params={"q": query})
+    assert response.status_code == 200, response.text
+    assert [row["id"] for row in response.json()] == [target.id]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_ratings(client):
+    tokens = await _register_and_login(client, f"race{uuid4().hex[:12]}")
+    token = tokens["access_token"]
+    user_id = int(decode_token(token)["sub"])
+    movie_id = await _a_movie_id()
+    # Keep each request's real get_db session and collect even failed responses.
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as concurrent:
+        responses = await asyncio.gather(*(
+            concurrent.post(
+                "/api/v1/ratings",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"movie_id": movie_id, "rating": 7.5},
+            )
+            for _ in range(4)
+        ))
+
+    async with AsyncSessionLocal() as db:
+        rows = (await db.scalars(select(UserRating).where(
+            UserRating.user_id == user_id, UserRating.movie_id == movie_id
+        ))).all()
+    assert len(rows) == 1
+    assert rows[0].rating == 7.5
+    assert [r.status_code for r in responses].count(201) == 1
+    for response in responses:
+        if response.status_code == 201:
+            assert response.json()["id"] == rows[0].id
+        else:
+            assert response.status_code in (400, 409), response.text
+            assert response.json()["detail"]
 
 
 @pytest.mark.asyncio
