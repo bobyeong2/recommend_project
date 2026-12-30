@@ -24,30 +24,23 @@ async def main():
     print("=" * 70)
     
     async with AsyncSessionLocal() as session:
-        # 기존 데이터 삭제
-        await session.execute(text("Delete From movie_stats"))
-        await session.commit()
-        print("기존 movie_stats Data 삭제 완료")
-        
-        # training_ratings에서 집계 후 INSERT
-        print("training_ratings 집계 중...")
-        result = await session.execute(text(
-            """
-            Insert into movie_stats (movie_id, avg_rating, rating_count, updated_at)
-            select
-                movie_id,
-                AVG(rating) as avg_rating,
-                count(*) as rating_count,
-                NOW() as updated_at
-            from training_ratings
-            group by movie_id
-            having count(*) >= 1
-            """
-        ))
-        
-        await session.commit()
-        
-        # 결과 확인
+        async with session.begin():
+            # Stage only one row per movie before taking any snapshot write locks.
+            result = await session.execute(text("""
+                SELECT movie_id, AVG(rating) AS avg_rating, COUNT(*) AS rating_count
+                FROM training_ratings
+                GROUP BY movie_id
+            """))
+            rows = [dict(row) for row in result.mappings()]
+
+            await session.execute(text("DELETE FROM movie_stats"))
+            insert = text("""
+                INSERT INTO movie_stats (movie_id, avg_rating, rating_count, updated_at)
+                VALUES (:movie_id, :avg_rating, :rating_count, NOW())
+            """)
+            for offset in range(0, len(rows), 1000):
+                await session.execute(insert, rows[offset:offset + 1000])
+
         count_result = await session.execute(text(
             """select count(*)
                 from movie_stats
