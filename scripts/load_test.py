@@ -1,4 +1,4 @@
-"""Read-only local load mix after one registration and login per run."""
+"""Read-only local load mix with an isolated session per worker."""
 import argparse
 import asyncio
 import csv
@@ -7,6 +7,8 @@ import random
 import secrets
 import time
 from collections import Counter
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from typing import NamedTuple
 
 import httpx
@@ -23,25 +25,76 @@ class Sample(NamedTuple):
     error: bool
 
 
-async def setup(client):
-    response = await client.get(LIST, params={"skip": 0, "limit": 100})
-    response.raise_for_status()
-    ids = [int(movie["id"]) for movie in response.json()]
-    if not ids:
-        raise ValueError("Seed the local movie catalog before running.")
-
-    stamp = time.time_ns()
-    email = f"loadtest-{stamp}@example.com"
-    credentials = {"email": email, "password": "Lt9!" + secrets.token_hex(16)}
-    print(f"Registering {email}", flush=True)
-    response = await client.post("auth/register", json=dict(credentials, username=f"loadtest_{stamp}"))
-    response.raise_for_status()
-    response = await client.post("auth/login", json=credentials)
-    response.raise_for_status()
-    return ids, {"Authorization": "Bearer " + response.json()["access_token"]}
+GUARD = {"Origin": "http://localhost:5173", "X-CSRF-Guard": "1"}
+REFRESH_COOKIE = "__Secure-refresh"
+REFRESH_AFTER = 14 * 60  # Access tokens last 15 minutes.
 
 
-async def read(client, ids, auth):
+@dataclass
+class Session:
+    client: httpx.AsyncClient
+    auth: dict[str, str]
+    refresh_at: float
+
+    async def refresh_if_due(self):
+        if time.monotonic() < self.refresh_at:
+            return
+        # httpx won't automatically send Secure cookies over local HTTP.
+        # Only replay this jar's current cookie on the fixed loopback URL.
+        cookie = self.client.cookies[REFRESH_COOKIE]
+        headers = {**GUARD, "Cookie": f"{REFRESH_COOKIE}={cookie}"}
+        response = await self.client.post("auth/refresh", headers=headers)
+        response.raise_for_status()
+        self.auth = bearer(response)
+        self.refresh_at = time.monotonic() + REFRESH_AFTER
+
+
+def bearer(response):
+    return {"Authorization": "Bearer " + response.json()["access_token"]}
+
+
+async def setup(stack, concurrency):
+    sessions = []
+    for i in range(concurrency):
+        if i:
+            # Registration allows 5/min/IP, login 10/min/IP.
+            await asyncio.sleep(12.2)
+            # Avoid a refresh burst (20/min/IP) after a long setup.
+            for session in sessions:
+                await session.refresh_if_due()
+
+        client = await stack.enter_async_context(
+            httpx.AsyncClient(base_url=BASE, timeout=TIMEOUT, trust_env=False)
+        )
+        if i == 0:
+            response = await client.get(LIST, params={"skip": 0, "limit": 100})
+            response.raise_for_status()
+            ids = [int(movie["id"]) for movie in response.json()]
+            if len(ids) < (5 if concurrency >= 3 else 1):
+                raise ValueError("Seed at least five distinct movies before running.")
+
+        stamp = time.time_ns()
+        credentials = {"email": f"loadtest-{stamp}@example.com",
+                       "password": "Lt9!" + secrets.token_hex(16)}
+        response = await client.post("auth/register", headers=GUARD,
+                                     json=dict(credentials, username=f"loadtest_{stamp}"))
+        response.raise_for_status()
+        response = await client.post("auth/login", headers=GUARD, json=credentials)
+        response.raise_for_status()
+        if REFRESH_COOKIE not in client.cookies:
+            raise ValueError("Login did not set the refresh cookie.")
+        session = Session(client, bearer(response), time.monotonic() + REFRESH_AFTER)
+        sessions.append(session)
+        count = (0, random.randint(1, min(4, len(ids))), 5)[i % 3]
+        for movie_id in random.sample(ids, count):
+            response = await client.post("ratings", headers=session.auth,
+                                         json={"movie_id": movie_id, "rating": random.randint(1, 10)})
+            response.raise_for_status()
+        print(f"Ready {i + 1}/{concurrency}, ratings={count}", flush=True)
+    return ids, sessions
+
+
+async def read(session, ids):
     route = random.choices(ROUTES, weights=(35, 35, 20, 10))[0]
     path = route
     if route == LIST:
@@ -53,7 +106,8 @@ async def read(client, ids, auth):
     start = time.perf_counter()
     try:
         async with asyncio.timeout(TIMEOUT):
-            response = await client.get(path, headers=auth if route == RECS else None)
+            headers = session.auth if route == RECS else None
+            response = await session.client.get(path, headers=headers)
         status = str(response.status_code)
         error = not response.is_success
     except (TimeoutError, httpx.TimeoutException):
@@ -64,14 +118,14 @@ async def read(client, ids, auth):
 
 
 async def run(args):
-    limits = httpx.Limits(max_connections=args.concurrency, max_keepalive_connections=args.concurrency)
-    async with httpx.AsyncClient(base_url=BASE, limits=limits, timeout=TIMEOUT, trust_env=False) as client:
-        ids, auth = await setup(client)
+    async with AsyncExitStack() as stack:
+        ids, sessions = await setup(stack, args.concurrency)
+        print("Starting measurement", flush=True)
         samples = []
         issued = 0
         start = time.perf_counter()
 
-        async def worker():
+        async def worker(session):
             nonlocal issued
             while True:
                 if args.requests is None:
@@ -81,9 +135,10 @@ async def run(args):
                     return
                 # No await between checking and reserving a request.
                 issued += 1
-                samples.append(await read(client, ids, auth))
+                await session.refresh_if_due()
+                samples.append(await read(session, ids))
 
-        await asyncio.gather(*(worker() for _ in range(args.concurrency)))
+        await asyncio.gather(*(worker(session) for session in sessions))
         return samples, time.perf_counter() - start
 
 
@@ -117,7 +172,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--concurrency", type=int, default=20)
     stop = parser.add_mutually_exclusive_group()
-    stop.add_argument("--duration", type=float, default=30, help="seconds (default 30)")
+    stop.add_argument("--duration", type=float, default=600, help="seconds (default 600)")
     stop.add_argument("--requests", type=int, help="total across all workers")
     parser.add_argument("--csv", help="new file for measured requests")
     args = parser.parse_args()
@@ -131,7 +186,7 @@ def main():
     try:
         samples, elapsed = asyncio.run(run(args))
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-        raise SystemExit(f"Setup failed: {exc}") from exc
+        raise SystemExit(f"Load test failed: {exc}") from exc
     report(samples, elapsed)
     if args.csv:
         with open(args.csv, "x", newline="", encoding="utf-8") as output:
