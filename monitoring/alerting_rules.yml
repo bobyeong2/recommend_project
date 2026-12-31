@@ -1,0 +1,23 @@
+groups:
+  - name: bob_app
+    rules:
+      - alert: HighHttp5xxRate
+        expr: |
+          sum(rate(bob_http_requests_total{job="bob_app",status=~"5.."}[5m]))
+          / sum(rate(bob_http_requests_total{job="bob_app"}[5m])) > 0.05
+          and sum(increase(bob_http_requests_total{job="bob_app",status=~"5.."}[5m])) >= 5
+        for: 1m
+        annotations:
+          summary: "Over 5% of app requests returned 5xx with at least five estimated errors in 5m"
+
+      - alert: AppNotReady
+        expr: bob_ready{job="bob_app"} == 0 or up{job="bob_app"} == 0
+        for: 45s
+        annotations:
+          summary: "{{ $labels.instance }} is not ready or unreachable. Check /ready and scrape health."
+
+      - alert: LoginFailureSpike
+        expr: |
+          sum(increase(bob_http_requests_total{job="bob_app",endpoint="login",status=~"401|403"}[2m])) >= 6
+        annotations:
+          summary: "At least six estimated login rejections in 2m. Check credentials and CSRF handling."
