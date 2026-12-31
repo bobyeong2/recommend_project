@@ -237,3 +237,47 @@ async def test_dismiss_cached_recommendation(client, monkeypatch, strategy, coun
     assert (await client.post(f"{BASE}/{dismissed}", headers=headers)).status_code == 200
     after = await recommended_ids()
     assert after and dismissed not in after
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["asc", "desc"])
+@pytest.mark.parametrize("sort_by,ascending", [
+    ("title", [0, 1, 2]),
+    ("release_date", [1, 2, 0]),
+    ("rating", [2, 0, 1]),
+    ("popularity", [0, 2, 1]),
+])
+async def test_filtered_movie_order(fetch_movies, movie_db, sort_by, ascending, order):
+    genre = uuid4().hex
+    rows = [
+        Movie(title=f"boundary {name}", genres=f"A|{genre}", release_date=released,
+              mean_rating=rating, popularity=popularity)
+        for name, released, rating, popularity in [
+            ("A", date(2021, 12, 31), 6, 1),
+            ("B", date(2020, 1, 1), 9, 3),
+            ("C", date(2020, 6, 1), 3, 2),
+        ]
+    ]
+    movie_db.add_all(rows + [
+        Movie(title="boundary early", genres=genre, release_date=date(2019, 12, 31)),
+        Movie(title="boundary late", genres=genre, release_date=date(2022, 1, 1)),
+        Movie(title="boundary other", genres=genre+"X", release_date=date(2021, 1, 1)),
+        Movie(title="boundary unknown", genres=genre),
+    ])
+    await movie_db.flush()
+    response = await fetch_movies(genre=genre, year_from=2020, year_to=2021,
+                                  sort_by=sort_by, order=order)
+    assert response.status_code == 200, response.text
+    expected = ascending if order == "asc" else ascending[::-1]
+    assert [item["id"] for item in response.json()] == [rows[i].id for i in expected]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_genre", [False, True])
+async def test_similar_without_signal(client, movie_db, has_genre):
+    target = Movie(title="alone", genres=uuid4().hex if has_genre else None)
+    movie_db.add(target)
+    await movie_db.flush()
+    response = await client.get(f"/api/v1/movies/{target.id}/similar")
+    assert response.status_code == 200
+    assert response.json() == []
