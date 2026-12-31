@@ -6,11 +6,12 @@ requires-python = "==3.11.*"
 dependencies = [
     # FastAPI ("standard" extra bundles uvicorn[standard], httpx, python-multipart,
     # jinja2, email-validator — so pydantic's EmailStr works without a separate extra)
-    "fastapi[standard]>=0.115,<0.116",
+    "fastapi[standard]>=0.121.3,<0.122",
+    "starlette>=0.50.0",
 
     # Database
     "sqlalchemy==2.0.36",
-    "aiomysql==0.2.0",
+    "aiomysql==0.3.0",
     "alembic==1.14.0",
     # Pinned <1.2: SQLAlchemy's aiomysql dialect decides whether to call
     # connection.ping(False) vs ping() by introspecting pymysql.connections.Connection.ping's
@@ -18,7 +19,7 @@ dependencies = [
     # makes SQLAlchemy call the bare ping() -- and SQLAlchemy's own AsyncAdapt_aiomysql_connection
     # wrapper requires the 'reconnect' arg with no default, crashing on every pool_pre_ping check
     # (TypeError: ping() missing 1 required positional argument: 'reconnect'). Confirmed by testing
-    # pymysql 1.1.x vs 1.2.x directly against this exact SQLAlchemy/aiomysql version pair.
+    # pymysql 1.1.x vs 1.2.x directly against SQLAlchemy 2.0.36 and aiomysql 0.2.0.
     "pymysql>=1.1,<1.2",
 
     # Data processing / training scripts
@@ -32,13 +33,13 @@ dependencies = [
 
     # Password & JWT
     "passlib[bcrypt]==1.7.4",
-    "python-jose[cryptography]==3.3.0",
+    "python-jose[cryptography]==3.5.0",
     # Pinned deliberately: passlib 1.7.4's bcrypt backend fails to read
     # bcrypt.__about__.__version__ on bcrypt>=4.1 (the module was removed upstream).
     "bcrypt==4.0.1",
 
     # Environment / settings
-    "python-dotenv==1.0.1",
+    "python-dotenv==1.2.2",
     "pydantic[email]>=2.9,<3",
     "pydantic-settings==2.6.1",
 
