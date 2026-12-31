@@ -308,6 +308,23 @@ async def test_csrf_guard(endpoint, header, value):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("origin", ["https://app.example.com", "https://other-app.example.net"])
+async def test_csrf_guard_accepts_any_origin_when_wildcard_configured(monkeypatch, origin):
+    # Regression test: a literal "*" in BACKEND_CORS_ORIGINS must be treated the
+    # same way CORSMiddleware already treats it (match any origin), not as a
+    # literal allowed-origin string. The hardcoded origins above are deliberately
+    # NOT derived from settings.BACKEND_CORS_ORIGINS - auth_client() normally sets
+    # Origin to settings.BACKEND_CORS_ORIGINS[0], which would trivially self-match
+    # a wildcard config and hide this exact bug.
+    monkeypatch.setattr(settings, "BACKEND_CORS_ORIGINS", ["*"])
+    async with auth_client() as client:
+        client.headers["Origin"] = origin
+        response = await client.post("/api/v1/auth/refresh")
+        assert response.status_code == 401  # CSRF passed; rejected for lack of a valid cookie instead
+        assert response.json()["detail"] != "CSRF check failed"
+
+
+@pytest.mark.asyncio
 async def test_preflight_and_missing_cookie():
     async with auth_client() as client:
         del client.headers["X-CSRF-Guard"]
