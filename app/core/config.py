@@ -49,6 +49,16 @@ class Settings(BaseSettings):
     # 비밀번호 재설정/이메일 인증 링크를 만들 때 쓰는 프론트엔드 기본 주소
     FRONTEND_BASE_URL: str = "http://localhost:5173"
 
+    @field_validator("BACKEND_CORS_ORIGINS")
+    @classmethod
+    def cors_origins_must_be_explicit(cls, v: List[str]) -> List[str]:
+        if "*" in v:
+            raise ValueError(
+                "BACKEND_CORS_ORIGINS cannot contain a wildcard '*' because this API "
+                "uses cookie-based credentials. List explicit trusted origins instead."
+            )
+        return v
+
     # Pydantic v2 방식
     model_config = SettingsConfigDict(
         env_file=".env",
