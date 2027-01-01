@@ -41,7 +41,7 @@ dependencies = [
     # Environment / settings
     "python-dotenv==1.2.2",
     "pydantic[email]>=2.9,<3",
-    "pydantic-settings==2.6.1",
+    "pydantic-settings==2.16.4",
 
     # Redis
     "redis>=5.0,<9",
