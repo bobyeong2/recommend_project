@@ -168,3 +168,4 @@ logs/
 # 배포 서버에서의 로컬 변경이 git pull과 충돌하지 않도록 추적하지 않음
 # (nginx/active/upstream.conf.default가 부트스트랩용 기본값을 제공함).
 nginx/active/upstream.conf
+/backups/
