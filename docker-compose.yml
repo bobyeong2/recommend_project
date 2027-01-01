@@ -67,11 +67,15 @@ services:
     # noeviction: 캐시가 가득 차도 추천 캐시(지워져도 무해)를 지우려고 블랙리스트/jti
     # 레코드(지워지면 안 됨)까지 같이 쫓아내지 않도록 함 - 대신 메모리가 차면 새 쓰기가
     # 거부되므로 maxmemory와 함께 모니터링이 필요함
+    # 세션과 블랙리스트/jti는 TTL로 만료되고, 추천 캐시는 기본 1시간, 노출 기록은 7일 보존됨.
+    # 아직 소규모 배포라 실측 데이터가 없어 여유를 두고 256mb로 잡음 - redis-cli INFO memory로
+    # 실제 사용량을 확인한 뒤 재조정할 것.
     command: >
       redis-server
       --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
       --appendonly yes
       --appendfsync everysec
+      --maxmemory 256mb
       --maxmemory-policy noeviction
     volumes:
       - redis_data:/data
