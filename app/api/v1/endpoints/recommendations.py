@@ -1,3 +1,5 @@
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from starlette.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -284,6 +286,28 @@ async def _record_shown(user_id: int, response_data: dict) -> None:
     metrics.recommendation_impressions.labels(strategy=strategy).inc(len(movie_strategy_map))
 
 
+async def _cache_is_fresh(db: AsyncSession, user_id: int, cached_data: dict) -> bool:
+    cached_on = cached_data.get("_cached_on")
+    if not cached_on:
+        return False  # Entries written before the rating check was introduced.
+
+    candidate_ids = [item["movie_id"] for item in cached_data["recommendations"]]
+    if not (await get_not_interested_ids(db, user_id)).isdisjoint(candidate_ids):
+        return False
+    if not candidate_ids:
+        return True
+
+    # Rating timestamps are DATEs. Include same-day changes because generation
+    # already excludes every movie rated at the time of the snapshot.
+    since = date.fromisoformat(cached_on)
+    overlap = select(UserRating.id).where(
+        UserRating.user_id == user_id,
+        UserRating.movie_id.in_(candidate_ids),
+        (UserRating.updated_at >= since) | (UserRating.created_at >= since),
+    ).exists()
+    return not await db.scalar(select(overlap))
+
+
 async def _get_or_generate_recommendations(
     db: AsyncSession,
     user_id: int,
@@ -306,10 +330,8 @@ async def _get_or_generate_recommendations(
     model_version = get_recommender().model_version
 
     cached_data = await redis_client.get_recommendation_cache(user_id, version, top_k, apply_mmr, model_version)
-    # Redis invalidation can fail during an outage. Never serve a stale dismissal.
-    if cached_data and (await get_not_interested_ids(db, user_id)).isdisjoint(
-        item["movie_id"] for item in cached_data["recommendations"]
-    ):
+    if cached_data and await _cache_is_fresh(db, user_id, cached_data):
+        cached_data.pop("_cached_on")
         logger.info(f"캐시에서 추천 결과 반환: user_id={user_id}")
         if track_impressions:
             await _record_shown(user_id, cached_data)
@@ -318,9 +340,14 @@ async def _get_or_generate_recommendations(
     logger.info(f" 새로운 추천 생성 중 : user_id={user_id}")
     start_time = time.perf_counter()
 
+    # Use the rating database's clock and cover changes during generation.
+    cached_on = await db.scalar(select(func.current_date()))
     response_data = await _generate_recommendations(db, user_id, top_k, apply_mmr)
 
-    await redis_client.set_recommendation_cache(user_id, response_data, version, top_k, apply_mmr, model_version, ttl=3600)
+    await redis_client.set_recommendation_cache(
+        user_id, {**response_data, "_cached_on": cached_on.isoformat()},
+        version, top_k, apply_mmr, model_version, ttl=3600,
+    )
     if track_impressions:
         await _record_shown(user_id, response_data)
 

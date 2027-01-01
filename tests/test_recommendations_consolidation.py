@@ -1,10 +1,13 @@
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 from tests.auth_client import auth_client
 from sqlalchemy import text
 
-from app.core.database import engine
+from app.api.v1.endpoints import recommendations
+from app.core.database import AsyncSessionLocal, engine
+from app.models.user_rating import UserRating
 
 
 async def _register_and_login(client, username):
@@ -18,6 +21,36 @@ async def _register_and_login(client, username):
     )
     assert login_response.status_code == 200, login_response.text
     return login_response.json()
+
+
+@pytest.mark.asyncio
+async def test_cached_candidate_rated_without_invalidation(monkeypatch):
+    generate = AsyncMock(wraps=recommendations._generate_recommendations)
+    monkeypatch.setattr(recommendations, "_generate_recommendations", generate)
+    async with auth_client() as client:
+        tokens = await _register_and_login(client, f"cache{uuid4().hex[:10]}")
+        headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+        me = await client.get("/api/v1/auth/me", headers=headers)
+        user_id = me.json()["id"]
+        url = "/api/v1/recommendations"
+
+        first = await client.get(url, headers=headers)
+        assert first.status_code == 200, first.text
+        movie_id = first.json()["recommendations"][0]["movie_id"]
+        cached = await client.get(url, headers=headers)
+        assert cached.status_code == 200, cached.text
+        assert cached.json() == first.json()
+        generate.assert_awaited_once()
+
+        # Bypass the rating endpoint so the Redis version stays unchanged.
+        async with AsyncSessionLocal() as db:
+            db.add(UserRating(user_id=user_id, movie_id=movie_id, rating=9.0))
+            await db.commit()
+
+        fresh = await client.get(url, headers=headers)
+        assert fresh.status_code == 200, fresh.text
+        assert movie_id not in {item["movie_id"] for item in fresh.json()["recommendations"]}
+        assert generate.await_count == 2
 
 
 @pytest.mark.asyncio
