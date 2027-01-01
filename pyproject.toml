@@ -44,7 +44,7 @@ dependencies = [
     "pydantic-settings==2.6.1",
 
     # Redis
-    "redis>=5.0,<6",
+    "redis>=5.0,<9",
 
     # Utils
     "python-dateutil==2.9.0.post0",
