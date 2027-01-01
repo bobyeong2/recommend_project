@@ -5,4 +5,9 @@ updates:
     schedule:
       interval: "weekly"
     ignore:
-      - dependency-name: "torch"
+      # GitHub's native vulnerability alerts (Dependabot security updates)
+      # now cover actual CVEs independently of this file. Keep routine
+      # version-update PRs low-risk by skipping major bumps - review those
+      # manually and update the changelog-aware judgment call by hand.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
