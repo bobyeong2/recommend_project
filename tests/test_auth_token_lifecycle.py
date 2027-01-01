@@ -275,6 +275,66 @@ async def test_session_redis_failure(credentials, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_blacklist_lookup_failure_denies_access(credentials, monkeypatch):
+    async with auth_client() as client:
+        tokens = await _register_and_login(client, credentials)
+        jti = decode_token(tokens["access_token"])["jti"]
+        exists = redis_client.redis.exists
+        failed_lookup = AsyncMock(side_effect=RedisError("blacklist lookup failed"))
+
+        async def fail_blacklist_lookup(key):
+            if key == f"blacklist:jti:{jti}":
+                return await failed_lookup(key)
+            return await exists(key)
+
+        monkeypatch.setattr(redis_client.redis, "exists", fail_blacklist_lookup)
+        response = await client.get("/api/v1/auth/me", headers=_headers(tokens))
+        failed_lookup.assert_awaited_once_with(f"blacklist:jti:{jti}")
+        assert response.status_code == 503, response.text
+
+
+@pytest.mark.asyncio
+async def test_refresh_claim_failure_rejected_as_replay(credentials, monkeypatch):
+    async with auth_client() as client:
+        token = (await _register_and_login(client, credentials))["refresh_token"]
+        jti = decode_token(token)["jti"]
+        failed_claim = AsyncMock(side_effect=RedisError("refresh claim failed"))
+        monkeypatch.setattr(redis_client.redis, "set", failed_claim)
+
+        response = await _refresh(client, token)
+        failed_claim.assert_awaited_once()
+        assert failed_claim.await_args.args[0] == f"blacklist:jti:{jti}"
+        assert failed_claim.await_args.kwargs["nx"] is True
+        assert response.status_code == 401, response.text
+        assert response.json()["detail"] == "이미 사용되었거나 유효하지 않은 Refresh Token입니다"
+
+
+@pytest.mark.asyncio
+async def test_password_reset_cooldown_failure_still_sends_email(credentials, monkeypatch):
+    async with auth_client() as client:
+        await _register_and_login(client, credentials)
+        email = credentials["email"]
+        redis_set = redis_client.redis.set
+        failed_claim = AsyncMock(side_effect=RedisError("cooldown claim failed"))
+
+        async def fail_cooldown(key, *args, **kwargs):
+            if key == f"pwreset_cooldown:{email}":
+                return await failed_claim(key, *args, **kwargs)
+            return await redis_set(key, *args, **kwargs)
+
+        monkeypatch.setattr(redis_client.redis, "set", fail_cooldown)
+        with patch("app.api.v1.endpoints.auth.send_email", new_callable=AsyncMock) as send_email:
+            response = await client.post("/api/v1/auth/password-reset/request", json={"email": email})
+
+        failed_claim.assert_awaited_once()
+        assert failed_claim.await_args.kwargs["nx"] is True
+        assert response.status_code == 200, response.text
+        send_email.assert_awaited_once()
+        assert send_email.await_args.args[0] == email
+        assert "/reset-password?token=" in send_email.await_args.args[2]
+
+
+@pytest.mark.asyncio
 async def test_session_ttl_only_extends():
     key = f"session:active:0:{uuid4()}"
     try:
