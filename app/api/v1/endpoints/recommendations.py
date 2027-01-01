@@ -36,16 +36,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# 전역 recommender (싱글톤)
-recommender = None
-
 
 def get_recommender() -> MovieRecommender:
-    """Recommender 인스턴스 가져오기"""
-    global recommender
-    if recommender is None:
-        recommender = MovieRecommender()
-    return recommender
+    return MovieRecommender()
 
 async def get_movie_stats(db : AsyncSession) -> List[Dict]:
     """
