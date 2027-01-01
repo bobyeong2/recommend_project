@@ -1,8 +1,23 @@
 import pytest
 import torch
 
+from app.api.v1.endpoints.recommendations import get_recommender
 from app.ml.inference.predictor import MovieRecommender
 from app.ml.models.ncf import NCF
+
+
+def test_get_recommender_follows_reload(monkeypatch):
+    monkeypatch.setenv("SKIP_MODEL_LOAD", "true")
+    monkeypatch.setattr(MovieRecommender, "_instance", None)
+
+    original = get_recommender()
+    assert get_recommender() is original
+
+    MovieRecommender.reload()
+    replacement = MovieRecommender()
+    assert replacement is not original
+    assert get_recommender() is replacement
+    assert get_recommender() is replacement
 
 
 @pytest.mark.parametrize(
