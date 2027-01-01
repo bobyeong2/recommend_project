@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Run weekly. Once alerting exists, failures should page the service owner.
-# Usage: bash scripts/restore_drill.sh
+# Usage: bash scripts/restore_drill.sh [downloaded.sql] (see backup_offhost.md)
 
 set -euo pipefail
 umask 077
@@ -43,20 +43,31 @@ restored_db() {
 
 counts='SELECT (SELECT COUNT(*) FROM users), (SELECT COUNT(*) FROM movies),
                (SELECT COUNT(*) FROM user_ratings)'
-before=$(source_db mysql -BN -e "$counts") || fail "cannot read source counts"
-read -r -a expected <<< "$before"
+case $# in
+    1)
+        snapshot=$1
+        [[ -f $snapshot && -s $snapshot ]] || fail "missing or empty snapshot"
+        echo "Offline drill: skipping live count comparison"
+        ;;
+    0)
+        before=$(source_db mysql -BN -e "$counts") || fail "cannot read source counts"
+        read -r -a expected <<< "$before"
 
-mkdir -p backups
-partial=$(mktemp "backups/mysql_$(date -u +%Y%m%dT%H%M%SZ)_XXXXXX")
-snapshot="$partial.sql"
-echo "Dumping source to $snapshot..."
-start=$SECONDS
-source_db mysqldump --single-transaction --quick --no-tablespaces \
-    --set-gtid-purged=OFF --hex-blob > "$partial" || fail "mysqldump failed"
-[ -s "$partial" ] || fail "empty dump"
-mv "$partial" "$snapshot"
-partial=""
-echo "Dump completed in $((SECONDS - start))s"
+        mkdir -p backups
+        partial=$(mktemp "backups/mysql_$(date -u +%Y%m%dT%H%M%SZ)_XXXXXX")
+        snapshot="$partial.sql"
+        echo "Dumping source to $snapshot..."
+        start=$SECONDS
+        source_db mysqldump --single-transaction --quick --no-tablespaces \
+            --set-gtid-purged=OFF --hex-blob > "$partial" || fail "mysqldump failed"
+        [ -s "$partial" ] || fail "empty dump"
+        mv "$partial" "$snapshot"
+        partial=""
+        echo "Dump completed in $((SECONDS - start))s"
+
+        ;;
+    *) fail "usage: $0 [downloaded.sql]" ;;
+esac
 
 # No Compose network, published ports or shared data volume. TCP readiness
 # skips the socket-only temporary server used during MySQL initialization.
@@ -81,10 +92,12 @@ after=$(restored_db -e "$counts") || fail "cannot read restored counts"
 read -r -a actual <<< "$after"
 tables=(users movies user_ratings)
 for i in "${!tables[@]}"; do
-    src=${expected[i]}
     dst=${actual[i]}
-    echo "${tables[i]}: source=$src restored=$dst"
-    (( src > 0 && dst > 0 )) || fail "${tables[i]} is empty"
+    echo "${tables[i]}: restored=$dst"
+    (( dst > 0 )) || fail "${tables[i]} is empty"
+    if (( $# )); then continue; fi
+    src=${expected[i]}
+    echo "${tables[i]}: source=$src"
     # Allow 5% drift for writes between the count and the snapshot.
     (( dst * 100 >= src * 95 && dst * 100 <= src * 105 )) ||
         fail "${tables[i]} counts differ by more than 5%"

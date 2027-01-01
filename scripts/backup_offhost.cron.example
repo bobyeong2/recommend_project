@@ -1,0 +1,5 @@
+# UTC로 동작하는 cron 서버에서 deploy 계정의 crontab -e에 설치 (사용자 열 없음)
+# 경로와 PATH 확인. 성공 신호 누락 시 로그 확인 후 같은 명령을 즉시 재실행함.
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin
+0 0,12 * * * (set -ea; source "$HOME/.config/bob-backup.env"; exec bash /home/deploy/bob_project/scripts/backup_offhost.sh) >> "$HOME/backup_offhost.log" 2>&1
