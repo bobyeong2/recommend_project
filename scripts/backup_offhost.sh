@@ -48,38 +48,23 @@ rclone moveto "$remote/incoming/$name" "$remote/$name" || fail "cannot publish s
 verify "$remote/$name"
 rm "$file"
 
-# 최신순으로 서로 다른 7일과 지난 4개 주(월요일 시작)의 대표본을 먼저 확정함.
+# 전일치만 보관: 최신 KEEP_COUNT개(오늘 것 포함)만 남기고 나머지는 전부 삭제함.
+# 이전의 7일+4주 단계별 보존 대신, 디스크 비용을 줄이려고 의도적으로 단순화함 -
+# 복구 가능 시점이 최근 며칠로 좁아지는 트레이드오프를 감수하고 선택한 것.
+readonly KEEP_COUNT=2
 rclone lsf --files-only --max-depth 1 "$remote" | sort -r > "$work/list" ||
     fail "cannot list snapshots"
 grep -Fxq "$name" "$work/list" || fail "verified snapshot missing from listing"
-declare -A days=() weeks=()
 remove=()
-today=${stamp:0:8}
-monday=$(date -d "$today -$(( $(date -d "$today" +%u) - 1 )) days" +%s)
+seen=0
 while IFS= read -r item; do
-    [[ $item =~ ^bob_mysql_([0-9]{8})T([0-9]{6})Z_[A-Za-z0-9]{8}\.sql\.gz\.age$ ]] || continue
-    day=${BASH_REMATCH[1]}
-    time=${BASH_REMATCH[2]}
-    epoch=$(date -d "$day ${time:0:2}:${time:2:2}:${time:4:2}" +%s) || fail "invalid date: $item"
-    [[ $day > $today ]] && fail "future snapshot: $item"
-    week=$(( (monday - epoch + 604799) / 604800 ))
-    keep=0
-    if [[ ! ${days[$day]+x} ]] && (( ${#days[@]} < 7 )); then
-        days[$day]=1
-        keep=1
-    fi
-    if (( week >= 1 && week <= 4 )) && [[ ! ${weeks[$week]+x} ]]; then
-        weeks[$week]=1
-        keep=1
-    fi
-    # 오늘의 두 실행본은 모두 유지함. 다음 날부터 중복본을 정리함.
-    if (( ! keep )) && [[ $day != "$today" ]]; then
-        remove+=("$item")
-    fi
+    [[ $item =~ ^bob_mysql_[0-9]{8}T[0-9]{6}Z_[A-Za-z0-9]{8}\.sql\.gz\.age$ ]] || continue
+    (( seen += 1 ))
+    (( seen > KEEP_COUNT )) && remove+=("$item")
 done < "$work/list"
 
 for item in "${remove[@]}"; do
-    echo "Retention: deleting $item (outside daily/weekly selection)"
+    echo "Retention: deleting $item (older than the most recent $KEEP_COUNT snapshots)"
     rclone deletefile "$remote/$item" || fail "cannot delete $item"
 done
 if [[ -n ${BACKUP_HEARTBEAT_URL:-} ]]; then
