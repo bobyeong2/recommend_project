@@ -75,7 +75,10 @@ class CookieAuthRoute(APIRoute):
                 if (
                     request.headers.getlist("x-csrf-guard") != ["1"]
                     or len(origins) != 1
-                    or origins[0] not in settings.BACKEND_CORS_ORIGINS
+                    or (
+                        "*" not in settings.BACKEND_CORS_ORIGINS
+                        and origins[0] not in settings.BACKEND_CORS_ORIGINS
+                    )
                 ):
                     raise HTTPException(status_code=403, detail="CSRF check failed")
                 response = await handle(request)
