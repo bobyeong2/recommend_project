@@ -17,6 +17,16 @@ class AppMetrics:
     """
     
     def __init__(self):
+        self.ready = Gauge("bob_ready", "Whether /ready would return 200")
+        self.http_requests = Counter(
+            "bob_http_requests_total", "HTTP responses excluding probes and metrics",
+            ["endpoint", "status"],
+        )
+        # Give burst errors a zero baseline before the first failed request.
+        for endpoint in ("login", "other"):
+            for status in ("500", "502", "503", "504", "401", "403"):
+                self.http_requests.labels(endpoint, status)
+
         #추천 API
         self.recommendation_requests = Counter(
             "recommendation_requests_total",

@@ -15,6 +15,8 @@ import logging
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
+from app.core.config import settings
+from app.core.metrics import metrics
 
 logger = logging.getLogger("app.middleware.request")
 
@@ -22,8 +24,11 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
     
     async def dispatch(self, request: Request, call_next) -> Response:
         #health check는 로깅 스킵
-        if request.url.path in ("/health","/metrics","/"):
+        if request.url.path in ("/health", "/metrics", "/ready", "/"):
             return await call_next(request)
+
+        login = request.method == "POST" and request.url.path == f"{settings.API_V1_STR}/auth/login"
+        endpoint = "login" if login else "other"
         
         start_time = time.perf_counter()
         client_ip = request.client.host if request.client else "unknown"
@@ -31,6 +36,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
         try :
             response = await call_next(request)
         except Exception as e :
+            metrics.http_requests.labels(endpoint, "500").inc()
             durations_ms = (time.perf_counter() - start_time) * 1000
             logger.error(
                 f"{request.method} {request.url.path} -> 500 ({durations_ms:.1f}ms)",
@@ -45,6 +51,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
             raise 
         durations_ms = (time.perf_counter() - start_time) * 1000
         status_code = response.status_code
+        metrics.http_requests.labels(endpoint, str(status_code)).inc()
         
         log_data = {
                     "method":request.method,
@@ -66,4 +73,3 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
             logger.info(message, extra=log_data)
             
         return response
-    

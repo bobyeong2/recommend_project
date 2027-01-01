@@ -91,6 +91,7 @@ services:
       - "9090:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerting_rules.yml:/etc/prometheus/alerting_rules.yml:ro
       - prometheus_data:/prometheus
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
@@ -99,6 +100,19 @@ services:
       - "--web.enable-lifecycle"
     depends_on:
       - app
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    restart: unless-stopped
+
+  alert-log:
+    image: python:3.12-alpine
+    command: python -u /alert_log.py
+    volumes:
+      - ./monitoring/alert_log.py:/alert_log.py:ro
     restart: unless-stopped
 
   grafana:

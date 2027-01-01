@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
 from app.core.config import settings
+from app.core.metrics import metrics
 from app.core.logging_config import setup_logging  #260324 추가
 from app.api.v1.api import api_router
 from app.ml.inference.predictor import MovieRecommender
@@ -148,6 +149,7 @@ async def readiness_check():
 
 @app.get("/metrics")
 async def prometheus_metrics():
+    metrics.ready.set(int((await readiness_check()).status_code == 200))
     return Response(
         content=generate_latest(),
         media_type=CONTENT_TYPE_LATEST
