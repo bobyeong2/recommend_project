@@ -32,7 +32,7 @@ dependencies = [
     "psutil>=5.9",
 
     # Password & JWT
-    "passlib[bcrypt]==1.7.4",
+    "passlib[bcrypt]==1.9.6",
     "python-jose[cryptography]==3.5.0",
     # Pinned deliberately: passlib 1.7.4's bcrypt backend fails to read
     # bcrypt.__about__.__version__ on bcrypt>=4.1 (the module was removed upstream).
